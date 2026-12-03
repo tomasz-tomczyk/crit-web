@@ -140,4 +140,38 @@ test.describe("Suggestion Diff Rendering", () => {
     expect(value).toContain("```suggestion");
     expect(value).toContain("```");
   });
+  // A shared review from a later round: the agent already applied the
+  // suggestion, so the file holds the new text. The removed side must show
+  // the text the comment was made on (its anchor), not the file (crit#1258).
+  test("keeps the original text after the suggestion is applied", async ({
+    page,
+    request,
+  }) => {
+    const applied = await createReview(request, {
+      files: [{ path: "example.md", content: "hello\n" }],
+      comments: [
+        {
+          file: "example.md",
+          start_line: 1,
+          end_line: 1,
+          anchor: "hello world",
+          body: "```suggestion\nhello\n```",
+        },
+      ],
+      reviewRound: 2,
+    });
+    try {
+      await loadReview(page, applied.token);
+      const suggestionDiff = page.locator(".suggestion-diff");
+      await expect(suggestionDiff).toBeVisible({ timeout: 5_000 });
+      await expect(
+        suggestionDiff.locator(".suggestion-line-del .suggestion-line-content")
+      ).toHaveText("hello world");
+      await expect(
+        suggestionDiff.locator(".suggestion-line-add .suggestion-line-content")
+      ).toHaveText("hello");
+    } finally {
+      await deleteReview(request, applied.deleteToken);
+    }
+  });
 });
