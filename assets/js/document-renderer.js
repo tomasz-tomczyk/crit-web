@@ -3,6 +3,7 @@ import { makeDiff, cleanupSemantic, DIFF_DELETE, DIFF_EQUAL, DIFF_INSERT } from 
 import { sanitizeCommentHtml } from "./comment-html"
 import { installDocumentSanitizer, sanitizeRenderedHtml } from "./document-html"
 import { applyAutoTextDirection } from "./text-direction"
+import { suggestionOriginalLines } from "./suggestion-original-lines"
 import {
   commentMd,
   escapeHtml,
@@ -4212,20 +4213,14 @@ function attachDriftedContext(wrapper, headerLeft, comment) {
 
 function commentMarkdownEnv(comment, ctx) {
   const env = {}
-  if (ctx && comment.start_line && comment.end_line && !comment.side) {
-    if (comment.quote) {
-      env.originalLines = comment.quote.split('\n')
-    } else {
-      let fileContent = ctx.rawContent
-      if (ctx.multiFile && comment.file_path) {
-        const file = ctx.files && ctx.files.find(f => f.path === comment.file_path)
-        if (file) fileContent = file.content
-      }
-      if (fileContent) {
-        env.originalLines = fileContent.split('\n').slice(comment.start_line - 1, comment.end_line)
-      }
-    }
+  if (!ctx) return env
+  let fileContent = ctx.rawContent
+  if (ctx.multiFile && comment.file_path) {
+    const file = ctx.files && ctx.files.find(f => f.path === comment.file_path)
+    if (file) fileContent = file.content
   }
+  const originalLines = suggestionOriginalLines(comment, fileContent)
+  if (originalLines) env.originalLines = originalLines
   return env
 }
 
