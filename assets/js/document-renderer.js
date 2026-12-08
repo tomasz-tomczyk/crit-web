@@ -4224,27 +4224,6 @@ function commentMarkdownEnv(comment, ctx) {
   return env
 }
 
-function markdownEnvForComment(comment, ctx, fallbackFilePath = null, includeSide = false) {
-  const env = {}
-  if (!ctx || !comment.start_line || !comment.end_line || (!includeSide && comment.side)) return env
-
-  if (comment.quote) {
-    env.originalLines = comment.quote.split('\n')
-    return env
-  }
-
-  let fileContent = ctx.rawContent
-  const filePath = comment.file_path || fallbackFilePath
-  if (ctx.multiFile && filePath) {
-    const file = ctx.files && ctx.files.find(f => f.path === filePath)
-    if (file) fileContent = file.content
-  }
-  if (fileContent) {
-    env.originalLines = fileContent.split('\n').slice(comment.start_line - 1, comment.end_line)
-  }
-  return env
-}
-
 function createCommentElement(comment, ctx) {
   // Dispatch resolved comments to their own renderer
   if (comment.resolved) {

@@ -203,7 +203,7 @@ export function createSettingsPanel(adapter) {
     html += '<div class="settings-pill-indicator" id="settingsThemeIndicator"></div>'
     ;['system', 'light', 'dark'].forEach(function(theme) {
       const active = theme === currentTheme ? ' active' : ''
-      html += '<button class="settings-pill-btn' + active + '" data-settings-theme="' + theme + '" title="' + cap(theme) + ' theme">' + THEME_ICONS[theme] + '</button>'
+      html += '<button class="settings-pill-btn' + active + '" data-settings-theme="' + theme + '" aria-pressed="' + (theme === currentTheme) + '" title="' + cap(theme) + ' theme">' + THEME_ICONS[theme] + '</button>'
     })
     html += '</div></div>'
 
@@ -253,7 +253,7 @@ export function createSettingsPanel(adapter) {
       html += '<div class="settings-pill-indicator" id="settingsWidthIndicator"></div>'
       ;['compact', 'default', 'wide'].forEach(function(w) {
         const active = w === currentWidth ? ' active' : ''
-        html += '<button class="settings-pill-btn' + active + '" data-settings-width="' + w + '">' + cap(w) + '</button>'
+        html += '<button class="settings-pill-btn' + active + '" data-settings-width="' + w + '" aria-pressed="' + (w === currentWidth) + '">' + cap(w) + '</button>'
       })
       html += '</div></div>'
     }
@@ -305,7 +305,7 @@ export function createSettingsPanel(adapter) {
       html += '<div class="settings-pill-indicator" id="toolbarStyleIndicator"></div>'
       toolbar.BUTTON_STYLES.forEach(function(o) {
         html += '<button type="button" class="settings-pill-btn' + (o.id === style ? ' active' : '') +
-          '" data-toolbar-style="' + o.id + '">' + escapeHtml(o.name) + '</button>'
+          '" data-toolbar-style="' + o.id + '" aria-pressed="' + (o.id === style) + '">' + escapeHtml(o.name) + '</button>'
       })
       html += '</div></div>'
       // Hide switches, off by default like "Hide resolved comments": the
@@ -337,7 +337,11 @@ export function createSettingsPanel(adapter) {
         const event = new CustomEvent('phx:set-theme', { bubbles: true })
         btn.dataset.phxTheme = theme
         btn.dispatchEvent(event)
-        pane.querySelectorAll('[data-settings-theme]').forEach(function(b) { b.classList.toggle('active', b.dataset.settingsTheme === theme) })
+        pane.querySelectorAll('[data-settings-theme]').forEach(function(b) {
+          const on = b.dataset.settingsTheme === theme
+          b.classList.toggle('active', on)
+          b.setAttribute('aria-pressed', String(on))
+        })
         updatePillIndicator('settingsThemeIndicator', ['system', 'light', 'dark'], theme)
       })
     })
@@ -376,7 +380,11 @@ export function createSettingsPanel(adapter) {
         btn.addEventListener('click', function() {
           const w = btn.dataset.settingsWidth
           adapter.applyWidth(w)
-          pane.querySelectorAll('[data-settings-width]').forEach(function(b) { b.classList.toggle('active', b.dataset.settingsWidth === w) })
+          pane.querySelectorAll('[data-settings-width]').forEach(function(b) {
+            const on = b.dataset.settingsWidth === w
+            b.classList.toggle('active', on)
+            b.setAttribute('aria-pressed', String(on))
+          })
           updatePillIndicator('settingsWidthIndicator', ['compact', 'default', 'wide'], w)
         })
       })
@@ -422,7 +430,9 @@ export function createSettingsPanel(adapter) {
           const style = btn.dataset.toolbarStyle
           setSetting('selectionToolbarButtonStyle', style)
           pane.querySelectorAll('[data-toolbar-style]').forEach(function(b) {
-            b.classList.toggle('active', b.dataset.toolbarStyle === style)
+            const on = b.dataset.toolbarStyle === style
+            b.classList.toggle('active', on)
+            b.setAttribute('aria-pressed', String(on))
           })
           updatePillIndicator('toolbarStyleIndicator', styleIds, style)
         })
@@ -496,7 +506,7 @@ export function createSettingsPanel(adapter) {
       keyed.forEach(function(t) {
         const label = templates.templateLabel(t)
         html += '<tr><td><button type="button" class="shortcut-binding" data-template-index="' + t.index +
-          '" aria-label="Change the shortcut of the template ' + escapeHtml(label) + '">' + bindingHtml(t.shortcut) + '</button></td>' +
+          '" aria-label="' + escapeHtml('Change shortcut for Comment "' + label + '"') + '">' + bindingHtml(t.shortcut) + '</button></td>' +
           '<td>' + (t.emoji ? '<span class="shortcut-template-emoji" aria-hidden="true">' + escapeHtml(t.emoji) + '</span>' : '') +
           'Comment the selection: ' + escapeHtml(label) + '</td></tr>'
       })
@@ -598,6 +608,7 @@ export function createSettingsPanel(adapter) {
     overlay.querySelectorAll('.settings-tab[data-tab]').forEach(function(t) {
       const isActive = t.dataset.tab === tab
       t.classList.toggle('active', isActive)
+      t.setAttribute('aria-selected', String(isActive))
       if (isActive) activeBtn = t
     })
     overlay.querySelectorAll('.settings-pane').forEach(function(p) {
@@ -643,6 +654,18 @@ export function createSettingsPanel(adapter) {
   on(overlay, 'click', function(e) { if (e.target === overlay) close() })
   overlay.querySelectorAll('.settings-tab[data-tab]').forEach(function(tab) {
     on(tab, 'click', function() { switchTab(tab.dataset.tab) })
+  })
+  // Arrow keys move between tabs (ARIA tabs pattern).
+  on(overlay.querySelector('.settings-tabs[role="tablist"]'), 'keydown', function(e) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    const tabBtns = Array.from(overlay.querySelectorAll('.settings-tab[data-tab]'))
+    const current = tabBtns.findIndex(function(t) { return t.getAttribute('aria-selected') === 'true' })
+    if (current === -1) return
+    const step = e.key === 'ArrowRight' ? 1 : -1
+    const next = tabBtns[(current + step + tabBtns.length) % tabBtns.length]
+    e.preventDefault()
+    switchTab(next.dataset.tab)
+    next.focus()
   })
 
   return {

@@ -63,6 +63,46 @@ test.describe("Code display and theme settings", () => {
     await expect(page.getByRole("link", { name: "Preview all themes" })).toHaveAttribute("href", "/themes");
   });
 
+  test("settings is a dialog with tabs that arrow keys move between", async ({ page }) => {
+    await openSettings(page);
+    await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+    const settingsTab = page.getByRole("tab", { name: "Settings" });
+    const templatesTab = page.getByRole("tab", { name: "Comment templates" });
+    const aboutTab = page.getByRole("tab", { name: "About" });
+    await expect(settingsTab).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tabpanel", { name: "Settings" })).toBeVisible();
+
+    await settingsTab.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(templatesTab).toHaveAttribute("aria-selected", "true");
+    await expect(templatesTab).toBeFocused();
+    await expect(settingsTab).toHaveAttribute("aria-selected", "false");
+    await expect(page.getByRole("tabpanel", { name: "Comment templates" })).toBeVisible();
+
+    await settingsTab.click();
+    await page.keyboard.press("ArrowLeft");
+    await expect(aboutTab).toHaveAttribute("aria-selected", "true");
+    await expect(aboutTab).toBeFocused();
+  });
+
+  test("the width and button style pills say which option is on", async ({ page }) => {
+    await openSettings(page);
+    const wide = page.locator('[data-settings-width="wide"]');
+    await expect(page.locator('[data-settings-width="default"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(wide).toHaveAttribute("aria-pressed", "false");
+    await wide.click();
+    await expect(wide).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('[data-settings-width="default"]')).toHaveAttribute("aria-pressed", "false");
+
+    await page.locator("#toolbarAdvanced summary").click();
+    const styles = page.locator("[data-toolbar-style]");
+    await expect(page.locator('[data-toolbar-style][aria-pressed="true"]')).toHaveCount(1);
+    const last = styles.last();
+    await last.click();
+    await expect(last).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('[data-toolbar-style][aria-pressed="true"]')).toHaveCount(1);
+  });
+
   test("a dark theme re-themes the page, code and fences, and persists", async ({ page }) => {
     const html = page.locator("html");
     await expect(html).toHaveAttribute("data-crit-palette", "tokyo-night");
