@@ -22,6 +22,7 @@ defmodule Crit.Review do
     field :review_round, :integer, default: 0
     field :cli_args, {:array, :string}, default: []
     field :title, :string
+    field :repo_name, :string
     field :visibility, Ecto.Enum, values: [:unlisted, :public, :organization], default: :unlisted
 
     field :comment_policy, Ecto.Enum,
@@ -43,12 +44,14 @@ defmodule Crit.Review do
 
   @max_cli_args 64
   @max_cli_arg_bytes 256
+  @max_repo_name_length 255
 
   @doc "Changeset for creating a new review."
   def create_changeset(review, attrs) do
     review
     |> cast(attrs, [:review_round, :cli_args, :review_type])
     |> validate_cli_args()
+    |> cast_repo_name(attrs)
     |> put_token()
     |> put_delete_token()
     |> put_last_activity_at()
@@ -65,6 +68,7 @@ defmodule Crit.Review do
     review
     |> cast(attrs, [:review_round, :cli_args, :comment_policy])
     |> validate_cli_args()
+    |> cast_repo_name(attrs)
     |> validate_inclusion(:comment_policy, [:open, :logged_in_only, :disallowed])
   end
 
@@ -93,6 +97,24 @@ defmodule Crit.Review do
       changeset
     end
   end
+
+  # `repo_name` is optional: plan sessions and older CLIs do not send it.
+  # A blank value clears it.
+  defp cast_repo_name(changeset, attrs) do
+    changeset
+    |> cast(attrs, [:repo_name])
+    |> update_change(:repo_name, &blank_to_nil/1)
+    |> validate_length(:repo_name, max: @max_repo_name_length)
+  end
+
+  defp blank_to_nil(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp blank_to_nil(value), do: value
 
   defp validate_cli_args(changeset) do
     validate_change(changeset, :cli_args, fn :cli_args, args ->

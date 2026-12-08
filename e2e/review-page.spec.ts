@@ -65,6 +65,22 @@ test.describe("Review Page — Loading", () => {
     }
   });
 
+  test("shows the repo name in the header and tab title only when shared", async ({ page, request }) => {
+    // The default review was shared without a repo name (older CLI).
+    await loadReview(page, token);
+    await expect(page.locator("#repoContext")).toHaveCount(0);
+    await expect(page).toHaveTitle("example.md");
+
+    const review = await createReview(request, { repoName: "crit-web" });
+    try {
+      await loadReview(page, review.token);
+      await expect(page.locator("#repoContext .header-repo-name")).toHaveText("crit-web");
+      await expect(page).toHaveTitle("crit-web · Crit — example.md");
+    } finally {
+      await deleteReview(request, review.deleteToken);
+    }
+  });
+
   test("shows comment navigation group", async ({ page }) => {
     await loadReview(page, token);
 

@@ -889,6 +889,43 @@
   text-decoration: none;
 }
 
+/* Repository name chip, parity with crit's .header-chip.header-context.
+   crit-web has no branch, so the chip holds only .header-repo-name. */
+.header-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--crit-font-mono);
+  font-size: 12px;
+  color: var(--crit-brand);
+  background: var(--crit-brand-subtle);
+  border: 1px solid var(--crit-brand-bg);
+  padding: 3px 10px;
+  border-radius: 6px;
+  height: 24px;
+  line-height: 1;
+  white-space: nowrap;
+  min-width: 0;
+}
+.header-chip.header-context {
+  color: var(--crit-brand);
+  background: var(--crit-brand-subtle);
+  border-color: var(--crit-brand-bg);
+}
+.header-context-names {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(4ch, max-content);
+  column-gap: 6px;
+  min-width: 0;
+}
+.header-chip.header-context .header-repo-name {
+  color: var(--crit-fg-muted);
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .crit-header-logo {
   height: 16px;
   width: auto;
@@ -3996,6 +4033,7 @@ body.sidebar-resizing * {
   .tree-panel { display: none !important; }
   #fileTreeToggle { display: none !important; }
   .sidebar-resize-handle { display: none !important; }
+  .header-context { display: none; }
 
   /* Two-row header on mobile */
   .crit-header {

@@ -23,6 +23,7 @@ export async function createReview(
       external_id?: string;
     }>;
     reviewRound?: number;
+    repoName?: string;
   } = {}
 ) {
   const files = opts.files ?? [
@@ -40,6 +41,7 @@ export async function createReview(
   if (opts.comments) {
     body.comments = opts.comments;
   }
+  if (opts.repoName) body.repo_name = opts.repoName;
 
   const res = await request.post(`${BASE_URL}/api/reviews`, { data: body });
   expect(res.status()).toBe(201);

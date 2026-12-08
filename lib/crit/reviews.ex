@@ -324,6 +324,7 @@ defmodule Crit.Reviews do
 
   Opts:
     * `:cli_args` — CLI arguments associated with the share action
+    * `:repo_name` — repository name shown in the review header (optional)
   """
   def create_review(
         %Scope{} = scope,
@@ -360,7 +361,8 @@ defmodule Crit.Reviews do
           |> Review.create_changeset(%{
             "review_round" => review_round || 0,
             "cli_args" => cli_args,
-            "review_type" => review_type
+            "review_type" => review_type,
+            "repo_name" => Keyword.get(opts, :repo_name)
           })
           |> put_preview_title(review_type, cli_args)
           |> Ecto.Changeset.put_change(:comment_policy, comment_policy)
@@ -562,6 +564,14 @@ defmodule Crit.Reviews do
 
       review_changes =
         if cli_args, do: %{cli_args: cli_args}, else: %{}
+
+      # Older CLIs and plan sessions omit `repo_name`. Only a key that is
+      # present (even blank, which clears it) changes the stored value.
+      review_changes =
+        case Map.fetch(payload, "repo_name") do
+          {:ok, repo_name} -> Map.put(review_changes, :repo_name, repo_name)
+          :error -> review_changes
+        end
 
       if content_changed?(review, files) do
         new_round = review.review_round + 1

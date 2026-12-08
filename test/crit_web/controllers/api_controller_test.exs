@@ -570,6 +570,148 @@ defmodule CritWeb.ApiControllerTest do
     end
   end
 
+  describe "repo_name via API" do
+    # Each test gets its own IP so the shared write rate limit does not trip.
+    setup %{conn: conn}, do: %{conn: unique_ip(conn)}
+
+    defp create_token(conn, payload) do
+      conn = post(conn, ~p"/api/reviews", payload)
+      assert %{"url" => url} = json_response(conn, 201)
+      url |> String.split("/") |> List.last()
+    end
+
+    defp share_with_repo(repo_name) do
+      {:ok, review} =
+        Reviews.create_review(
+          anon_scope(),
+          [%{"path" => "plan.md", "content" => "# v1"}],
+          1,
+          [],
+          [],
+          repo_name: repo_name
+        )
+
+      review
+    end
+
+    defp put_review(conn, review, attrs) do
+      conn
+      |> put_req_header("content-type", "application/json")
+      |> put(
+        "/api/reviews/#{review.token}",
+        Map.merge(%{delete_token: review.delete_token, comments: []}, attrs)
+      )
+    end
+
+    test "stores repo_name through multi-file create", %{conn: conn} do
+      token =
+        create_token(conn, %{
+          "files" => [%{"path" => "plan.md", "content" => "# Plan"}],
+          "repo_name" => "crit-web"
+        })
+
+      assert Reviews.get_by_token(token).repo_name == "crit-web"
+    end
+
+    test "stores repo_name through single-file create", %{conn: conn} do
+      token =
+        create_token(conn, %{
+          "content" => "# Plan",
+          "filename" => "plan.md",
+          "repo_name" => "crit-web"
+        })
+
+      assert Reviews.get_by_token(token).repo_name == "crit-web"
+    end
+
+    test "an older CLI that sends no repo_name still creates the review", %{conn: conn} do
+      token =
+        create_token(conn, %{"files" => [%{"path" => "plan.md", "content" => "# Plan"}]})
+
+      assert Reviews.get_by_token(token).repo_name == nil
+    end
+
+    test "a blank repo_name is stored as nil", %{conn: conn} do
+      token =
+        create_token(conn, %{
+          "files" => [%{"path" => "plan.md", "content" => "# Plan"}],
+          "repo_name" => "   "
+        })
+
+      assert Reviews.get_by_token(token).repo_name == nil
+    end
+
+    test "rejects a repo_name over 255 characters", %{conn: conn} do
+      conn =
+        post(conn, ~p"/api/reviews", %{
+          "files" => [%{"path" => "plan.md", "content" => "# Plan"}],
+          "repo_name" => String.duplicate("a", 256)
+        })
+
+      assert %{"details" => %{"repo_name" => [_]}} = json_response(conn, 422)
+    end
+
+    test "re-share with new content changes repo_name", %{conn: conn} do
+      review = share_with_repo("old-name")
+
+      conn =
+        put_review(conn, review, %{
+          files: [%{path: "plan.md", content: "# v2"}],
+          repo_name: "new-name"
+        })
+
+      assert %{"changed" => true} = json_response(conn, 200)
+      assert Reviews.get_by_token(review.token).repo_name == "new-name"
+    end
+
+    test "re-share with the same content changes repo_name", %{conn: conn} do
+      review = share_with_repo("old-name")
+
+      conn =
+        put_review(conn, review, %{
+          files: [%{path: "plan.md", content: "# v1"}],
+          repo_name: "new-name"
+        })
+
+      assert %{"changed" => false} = json_response(conn, 200)
+      assert Reviews.get_by_token(review.token).repo_name == "new-name"
+    end
+
+    test "re-share from an older CLI keeps the stored repo_name", %{conn: conn} do
+      review = share_with_repo("crit-web")
+
+      conn = put_review(conn, review, %{files: [%{path: "plan.md", content: "# v2"}]})
+
+      assert %{"changed" => true} = json_response(conn, 200)
+      assert Reviews.get_by_token(review.token).repo_name == "crit-web"
+    end
+
+    test "re-share with a blank repo_name clears it", %{conn: conn} do
+      review = share_with_repo("crit-web")
+
+      conn =
+        put_review(conn, review, %{files: [%{path: "plan.md", content: "# v1"}], repo_name: ""})
+
+      assert json_response(conn, 200)
+      assert Reviews.get_by_token(review.token).repo_name == nil
+    end
+
+    test "re-share with a repo_name over 255 characters returns 422", %{conn: conn} do
+      review = share_with_repo("crit-web")
+
+      conn =
+        put_review(conn, review, %{
+          files: [%{path: "plan.md", content: "# v2"}],
+          repo_name: String.duplicate("a", 256)
+        })
+
+      assert %{"details" => %{"repo_name" => [_]}} = json_response(conn, 422)
+      updated = Reviews.get_by_token(review.token)
+      assert updated.repo_name == "crit-web"
+      assert updated.review_round == review.review_round
+    end
+  end
+
   describe "POST /api/reviews multi-file" do
     test "creates a multi-file review", %{conn: conn} do
       payload = %{

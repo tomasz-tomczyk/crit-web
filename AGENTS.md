@@ -11,7 +11,7 @@ crit-web/
 │   │   ├── application.ex           # OTP app supervision tree
 │   │   ├── repo.ex                  # Ecto repo
 │   │   ├── schema.ex                # Base schema module
-│   │   ├── review.ex                # Review schema (token, delete_token, last_activity_at, review_round, cli_args)
+│   │   ├── review.ex                # Review schema (token, delete_token, last_activity_at, review_round, cli_args, repo_name)
 │   │   ├── comment.ex               # Comment schema (review_id, parent_id, start_line, end_line, body, scope, resolved, author_identity, author_display_name, file_path, quote, external_id)
 │   │   ├── review_round_snapshot.ex # Per-round snapshot of review files
 │   │   ├── reviews.ex               # Context: create/get/delete reviews with comments (10 MB total limit)
