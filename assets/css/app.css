@@ -2275,8 +2275,9 @@ html[data-theme="light"] .crit-toggle-btn--active {
   position: fixed;
   top: 0;
   left: 0;
-  /* Same layer as crit: above menus and the prompt overlay, under settings (400). */
-  z-index: 310;
+  /* Same layer as crit: above the page and menus, under the waiting overlay
+     and every dialog overlay. */
+  z-index: 250;
   display: flex;
   align-items: center;
   padding: 3px;
@@ -3076,14 +3077,13 @@ body.comments-panel-anim #commentsPanelResizer {
 .template-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 0;
   font-size: 11px;
-  padding: 2px 8px;
+  padding: 0;
   border: 1px solid var(--crit-border);
   border-radius: 12px;
   background: var(--crit-editor-bg);
   color: var(--crit-editor-fg-secondary);
-  cursor: pointer;
   line-height: 1.4;
   max-width: 220px;
   transition: border-color 0.15s, color 0.15s;
@@ -3092,6 +3092,32 @@ body.comments-panel-anim #commentsPanelResizer {
 .template-chip:hover {
   border-color: var(--crit-brand);
   color: var(--crit-brand);
+}
+
+/* The chip is a wrapper; its insert and edit buttons carry no button chrome
+   and hold the padding, so every part of the pill is clickable. */
+.template-chip-insert,
+.template-chip-edit {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.template-chip-insert {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 4px 2px 8px;
+}
+.template-chip-insert:last-child { padding-right: 8px; }
+.template-chip-insert:focus-visible,
+.template-chip-edit:focus-visible {
+  outline: none;
+  box-shadow: var(--crit-focus);
+  border-radius: 12px;
 }
 
 .template-chip-label {
@@ -3190,6 +3216,7 @@ body.comments-panel-anim #commentsPanelResizer {
 .template-chip-edit {
   display: inline-flex;
   flex-shrink: 0;
+  padding: 2px 8px 2px 0;
   color: var(--crit-editor-fg-muted);
 }
 .template-chip-edit:hover { color: var(--crit-brand); }
