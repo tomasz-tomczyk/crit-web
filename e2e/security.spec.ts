@@ -137,7 +137,7 @@ test.describe("Preview isolation: preview iframe cannot exfiltrate victim sessio
               dom_anchor: {
                 pathname: `/r/${token}/raw/index.html`,
                 css_selector: "#existing",
-                tag_chain: ["body", "p"],
+                tag_chain: ["BODY", "P"],
                 outer_html: '<p id="existing">Existing marker target</p>',
               },
             },
