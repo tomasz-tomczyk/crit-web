@@ -3,6 +3,7 @@ import { makeDiff, cleanupSemantic, DIFF_DELETE, DIFF_EQUAL, DIFF_INSERT } from 
 import { sanitizeCommentHtml } from "./comment-html"
 import { installDocumentSanitizer, sanitizeRenderedHtml } from "./document-html"
 import { applyAutoTextDirection } from "./text-direction"
+import { copyText } from "./clipboard"
 import { suggestionOriginalLines } from "./suggestion-original-lines"
 import {
   commentMd,
@@ -254,32 +255,6 @@ function goToLinkedComment(ref) {
   }
   step()
   return true
-}
-
-function copyWithTextarea(text) {
-  const previous = document.activeElement
-  const ta = document.createElement('textarea')
-  ta.value = text
-  ta.setAttribute('readonly', '')
-  ta.style.position = 'fixed'
-  ta.style.opacity = '0'
-  document.body.appendChild(ta)
-  try {
-    ta.select()
-    if (!document.execCommand('copy')) throw new Error('copy failed')
-  } finally {
-    ta.remove()
-    if (previous && previous.focus) previous.focus({ preventScroll: true })
-  }
-}
-
-// navigator.clipboard needs a secure context; fall back to execCommand
-// outside one (a self-hosted instance on plain http) and when it refuses.
-function copyText(text) {
-  if (navigator.clipboard && window.isSecureContext) {
-    return navigator.clipboard.writeText(text).catch(() => copyWithTextarea(text))
-  }
-  return new Promise(resolve => { copyWithTextarea(text); resolve() })
 }
 
 const ICON_COMMENT_LINK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>'
@@ -3252,10 +3227,10 @@ function renderFileSection(ctx, file) {
     copyPathBtn.addEventListener('click', function(e) {
       e.preventDefault()
       e.stopPropagation()
-      navigator.clipboard.writeText(filePath).then(function() {
+      copyText(filePath).then(function() {
         copyPathBtn.innerHTML = checkSVG
         setTimeout(function() { copyPathBtn.innerHTML = clipboardSVG }, 1500)
-      }).catch(function() { /* clipboard not available */ })
+      }).catch(function() { /* copy failed: keep the clipboard icon */ })
     })
   })(file.path)
 
@@ -4967,7 +4942,7 @@ document.addEventListener("click", function(e) {
   const url = anchor.href
   history.replaceState(null, "", hash)
   scrollToHashHeading()
-  navigator.clipboard.writeText(url).then(function() {
+  copyText(url).then(function() {
     anchor.classList.add("heading-anchor-copied")
     setTimeout(function() { anchor.classList.remove("heading-anchor-copied") }, 1500)
   }).catch(function() {})
