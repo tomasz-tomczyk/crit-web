@@ -174,6 +174,7 @@ import {Socket, LongPoll} from "phoenix"
 import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/crit"
 import { syncActivePalette } from "./review-settings.js"
+import { copyText } from "./clipboard.js"
 import topbar from "../vendor/topbar"
 // Load document-renderer (markdown-it + Pierre/Shiki + mermaid) only on review pages.
 // Top-level await is valid in ES modules — it blocks module evaluation so the
@@ -306,11 +307,17 @@ liveSocket.connect()
 initSentry(liveSocket)
 
 window.addEventListener("clipboard:copy", e => {
-  navigator.clipboard.writeText(e.detail.text).catch(() => {})
   const btn = e.target
-  const originalText = btn.textContent
-  btn.textContent = "✓ Copied"
-  setTimeout(() => { btn.textContent = originalText }, 2000)
+  // Keep the real label across fast repeat clicks, so a second click
+  // within 2s doesn't save "✓ Copied" as the label to restore.
+  if (btn.dataset.copyLabel === undefined) btn.dataset.copyLabel = btn.textContent
+  const originalText = btn.dataset.copyLabel
+  const flash = label => {
+    btn.textContent = label
+    clearTimeout(btn._copyFlashTimer)
+    btn._copyFlashTimer = setTimeout(() => { btn.textContent = originalText }, 2000)
+  }
+  copyText(e.detail.text).then(() => flash("✓ Copied"), () => flash("Copy failed"))
 })
 
 // Close prompt dropdown when clicking outside
@@ -341,7 +348,7 @@ document.addEventListener("click", e => {
   if (!text) return
   const defaultIcon = btn.querySelector(".icon-default")
   const copiedIcon = btn.querySelector(".icon-copied")
-  navigator.clipboard.writeText(text).then(() => {
+  copyText(text).then(() => {
     btn.style.color = "var(--crit-green)"
     if (defaultIcon && copiedIcon) {
       defaultIcon.classList.add("hidden")

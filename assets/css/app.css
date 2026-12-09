@@ -3129,7 +3129,7 @@ body.comments-panel-anim #commentsPanelResizer {
   border: 1px solid var(--crit-border);
   border-radius: 12px;
   background: var(--crit-editor-bg);
-  color: var(--crit-editor-fg-secondary);
+  color: var(--crit-editor-fg-muted);
   line-height: 1.4;
   max-width: 220px;
   transition: border-color 0.15s, color 0.15s;
