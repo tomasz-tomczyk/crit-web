@@ -552,5 +552,12 @@ test.describe("Preview mode", () => {
         })
       )
       .toBe(true);
+
+    // The highlight stays until the reviewer dismisses it (crit#1259), and
+    // Esc in the chrome ends it.
+    await page.waitForTimeout(1_500);
+    await expect(target).toHaveClass(/crit-live-pending-highlight/);
+    await page.locator("body").press("Escape");
+    await expect(target).not.toHaveClass(/crit-live-pending-highlight/);
   });
 });

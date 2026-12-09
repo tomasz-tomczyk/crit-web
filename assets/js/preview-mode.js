@@ -180,6 +180,11 @@ export const PreviewMode = {
         this.setMode("navigate")
         return
       }
+      // Esc in the chrome ends a pin card's highlight, like Esc in the page.
+      if (event.key === "Escape") {
+        this.sender?.send({ type: C2A.CLEAR_HIGHLIGHT })
+        return
+      }
       // Preserve keys with native widget semantics while still allowing
       // letter shortcuts after a toolbar button was clicked and retained focus.
       if (interactive && [" ", "Enter", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return
@@ -285,7 +290,6 @@ export const PreviewMode = {
     if (this.onResize) window.removeEventListener("resize", this.onResize)
     if (this.onToggleComments) this.el.removeEventListener("crit:toggle-comments", this.onToggleComments)
     if (this.settings) this.settings.destroy()
-    if (this._highlightTimer) { clearTimeout(this._highlightTimer); this._highlightTimer = null }
     const controls = document.getElementById("crit-preview-controls")
     if (controls) controls.innerHTML = ""
     this.closeComposer()
@@ -1089,11 +1093,8 @@ export const PreviewMode = {
         selector: anchor.css_selector,
         scroll: true,
       })
-      if (this._highlightTimer) clearTimeout(this._highlightTimer)
-      this._highlightTimer = setTimeout(() => {
-        this.sender.send({ type: C2A.CLEAR_HIGHLIGHT })
-        this._highlightTimer = null
-      }, 1000)
+      // The agent keeps this highlight until the reviewer clicks in the
+      // page, presses Esc, or opens another comment (crit#1259).
     }
     this.sender.send({ type: C2A.FLASH_MARKER, pin_id: String(comment.id) })
   },
