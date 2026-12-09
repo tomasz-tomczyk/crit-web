@@ -925,6 +925,17 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* In a tight desktop header the repo chip gives up room: its name shrinks
+   to an ellipsis. Without this the round label and the header buttons
+   shrink too, and a button's label wraps onto two lines as soon as it loses
+   a pixel. Mobile hides the chip and has its own header layout. */
+@media (min-width: 769px) {
+  .crit-header-actions,
+  .crit-header-identity,
+  .crit-header-left > :not(.header-context) {
+    flex-shrink: 0;
+  }
+}
 
 .crit-header-logo {
   height: 16px;

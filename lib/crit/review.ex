@@ -98,23 +98,48 @@ defmodule Crit.Review do
     end
   end
 
-  # `repo_name` is optional: plan sessions and older CLIs do not send it.
-  # A blank value clears it.
-  defp cast_repo_name(changeset, attrs) do
-    changeset
-    |> cast(attrs, [:repo_name])
-    |> update_change(:repo_name, &blank_to_nil/1)
-    |> validate_length(:repo_name, max: @max_repo_name_length)
-  end
+  @doc """
+  Normalizes the `repo_name` a share sends.
 
-  defp blank_to_nil(value) when is_binary(value) do
-    case String.trim(value) do
-      "" -> nil
-      trimmed -> trimmed
+  Returns `{:ok, name}` with the name trimmed, `{:ok, nil}` for `nil` or a
+  blank value (which clears it), or `:error` for a value this server does not
+  store: not a string, invalid UTF-8, control or bidi characters, or more
+  than 255 codepoints (the `varchar(255)` column counts codepoints). The
+  share API treats `repo_name` as a display hint, like a file's `lang`, so
+  callers drop an `:error` value instead of failing the share.
+  """
+  def normalize_repo_name(nil), do: {:ok, nil}
+
+  def normalize_repo_name(value) when is_binary(value) do
+    with true <- String.valid?(value),
+         trimmed = String.trim(value),
+         false <- Regex.match?(~r/[\p{Cc}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u, trimmed),
+         true <- length(String.codepoints(trimmed)) <= @max_repo_name_length do
+      {:ok, if(trimmed == "", do: nil, else: trimmed)}
+    else
+      _ -> :error
     end
   end
 
-  defp blank_to_nil(value), do: value
+  def normalize_repo_name(_value), do: :error
+
+  # `repo_name` is optional: plan sessions and older CLIs do not send it.
+  # A blank value clears it. Callers normalize first; the error here is a
+  # backstop so an unchecked value never reaches the database.
+  defp cast_repo_name(changeset, attrs) do
+    changeset = cast(changeset, attrs, [:repo_name])
+
+    case fetch_change(changeset, :repo_name) do
+      {:ok, value} ->
+        case normalize_repo_name(value) do
+          {:ok, name} -> put_change(changeset, :repo_name, name)
+          :error -> add_error(changeset, :repo_name, "is invalid")
+        end
+
+      :error ->
+        changeset
+    end
+  end
 
   defp validate_cli_args(changeset) do
     validate_change(changeset, :cli_args, fn :cli_args, args ->

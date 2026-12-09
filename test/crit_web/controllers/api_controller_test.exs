@@ -641,14 +641,54 @@ defmodule CritWeb.ApiControllerTest do
       assert Reviews.get_by_token(token).repo_name == nil
     end
 
-    test "rejects a repo_name over 255 characters", %{conn: conn} do
-      conn =
-        post(conn, ~p"/api/reviews", %{
+    # repo_name is a display hint: a value the server does not store is
+    # dropped and the share still succeeds. Each value here would otherwise
+    # reach Postgres and fail there (NUL, over 255 codepoints) or show a
+    # misleading header (control and bidi characters).
+    for {label, bad} <- [
+          {"over 255 characters", String.duplicate("a", 256)},
+          {"over 255 codepoints in 200 graphemes", String.duplicate("e\u0301", 200)},
+          {"a NUL byte", "crit\u0000web"},
+          {"a newline", "crit\nweb"},
+          {"a bidi override", "crit\u202Eweb"},
+          {"a number", 123},
+          {"a list", ["crit-web"]}
+        ] do
+      @bad bad
+      test "drops a repo_name with #{label} on create", %{conn: conn} do
+        token =
+          create_token(conn, %{
+            "files" => [%{"path" => "plan.md", "content" => "# Plan"}],
+            "repo_name" => @bad
+          })
+
+        assert Reviews.get_by_token(token).repo_name == nil
+      end
+
+      test "re-share with a repo_name with #{label} keeps the stored one", %{conn: conn} do
+        review = share_with_repo("crit-web")
+
+        conn =
+          put_review(conn, review, %{
+            files: [%{path: "plan.md", content: "# v2"}],
+            repo_name: @bad
+          })
+
+        assert %{"changed" => true} = json_response(conn, 200)
+        assert Reviews.get_by_token(review.token).repo_name == "crit-web"
+      end
+    end
+
+    test "keeps a repo_name of exactly 255 codepoints", %{conn: conn} do
+      name = String.duplicate("\u00E9", 255)
+
+      token =
+        create_token(conn, %{
           "files" => [%{"path" => "plan.md", "content" => "# Plan"}],
-          "repo_name" => String.duplicate("a", 256)
+          "repo_name" => name
         })
 
-      assert %{"details" => %{"repo_name" => [_]}} = json_response(conn, 422)
+      assert Reviews.get_by_token(token).repo_name == name
     end
 
     test "re-share with new content changes repo_name", %{conn: conn} do
@@ -696,16 +736,26 @@ defmodule CritWeb.ApiControllerTest do
       assert Reviews.get_by_token(review.token).repo_name == nil
     end
 
-    test "re-share with a repo_name over 255 characters returns 422", %{conn: conn} do
+    test "re-share with a null repo_name clears it", %{conn: conn} do
+      review = share_with_repo("crit-web")
+
+      conn =
+        put_review(conn, review, %{files: [%{path: "plan.md", content: "# v1"}], repo_name: nil})
+
+      assert json_response(conn, 200)
+      assert Reviews.get_by_token(review.token).repo_name == nil
+    end
+
+    test "re-share with invalid cli_args returns 422, not 500", %{conn: conn} do
       review = share_with_repo("crit-web")
 
       conn =
         put_review(conn, review, %{
           files: [%{path: "plan.md", content: "# v2"}],
-          repo_name: String.duplicate("a", 256)
+          cli_args: List.duplicate("x", 65)
         })
 
-      assert %{"details" => %{"repo_name" => [_]}} = json_response(conn, 422)
+      assert %{"details" => %{"cli_args" => [_]}} = json_response(conn, 422)
       updated = Reviews.get_by_token(review.token)
       assert updated.repo_name == "crit-web"
       assert updated.review_round == review.review_round
