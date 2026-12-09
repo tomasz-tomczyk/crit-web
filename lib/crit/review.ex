@@ -22,6 +22,7 @@ defmodule Crit.Review do
     field :review_round, :integer, default: 0
     field :cli_args, {:array, :string}, default: []
     field :title, :string
+    field :repo_name, :string
     field :visibility, Ecto.Enum, values: [:unlisted, :public, :organization], default: :unlisted
 
     field :comment_policy, Ecto.Enum,
@@ -43,12 +44,14 @@ defmodule Crit.Review do
 
   @max_cli_args 64
   @max_cli_arg_bytes 256
+  @max_repo_name_length 255
 
   @doc "Changeset for creating a new review."
   def create_changeset(review, attrs) do
     review
     |> cast(attrs, [:review_round, :cli_args, :review_type])
     |> validate_cli_args()
+    |> cast_repo_name(attrs)
     |> put_token()
     |> put_delete_token()
     |> put_last_activity_at()
@@ -65,6 +68,7 @@ defmodule Crit.Review do
     review
     |> cast(attrs, [:review_round, :cli_args, :comment_policy])
     |> validate_cli_args()
+    |> cast_repo_name(attrs)
     |> validate_inclusion(:comment_policy, [:open, :logged_in_only, :disallowed])
   end
 
@@ -91,6 +95,49 @@ defmodule Crit.Review do
       add_error(changeset, :organization_id, "is required when visibility is :organization")
     else
       changeset
+    end
+  end
+
+  @doc """
+  Normalizes the `repo_name` a share sends.
+
+  Returns `{:ok, name}` with the name trimmed, `{:ok, nil}` for `nil` or a
+  blank value (which clears it), or `:error` for a value this server does not
+  store: not a string, invalid UTF-8, control or bidi characters, or more
+  than 255 codepoints (the `varchar(255)` column counts codepoints). The
+  share API treats `repo_name` as a display hint, like a file's `lang`, so
+  callers drop an `:error` value instead of failing the share.
+  """
+  def normalize_repo_name(nil), do: {:ok, nil}
+
+  def normalize_repo_name(value) when is_binary(value) do
+    with true <- String.valid?(value),
+         trimmed = String.trim(value),
+         false <- Regex.match?(~r/[\p{Cc}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u, trimmed),
+         true <- length(String.codepoints(trimmed)) <= @max_repo_name_length do
+      {:ok, if(trimmed == "", do: nil, else: trimmed)}
+    else
+      _ -> :error
+    end
+  end
+
+  def normalize_repo_name(_value), do: :error
+
+  # `repo_name` is optional: plan sessions and older CLIs do not send it.
+  # A blank value clears it. Callers normalize first; the error here is a
+  # backstop so an unchecked value never reaches the database.
+  defp cast_repo_name(changeset, attrs) do
+    changeset = cast(changeset, attrs, [:repo_name])
+
+    case fetch_change(changeset, :repo_name) do
+      {:ok, value} ->
+        case normalize_repo_name(value) do
+          {:ok, name} -> put_change(changeset, :repo_name, name)
+          :error -> add_error(changeset, :repo_name, "is invalid")
+        end
+
+      :error ->
+        changeset
     end
   end
 

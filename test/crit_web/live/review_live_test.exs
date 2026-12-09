@@ -30,7 +30,28 @@ defmodule CritWeb.ReviewLiveTest do
 
     test "sets page title to first file path", %{conn: conn, review: review} do
       {:ok, view, _html} = live(conn, ~p"/r/#{review.token}")
-      assert page_title(view) =~ hd(review.files).file_path
+      assert page_title(view) == hd(review.files).file_path
+    end
+
+    test "has no repo name chip when the share sent none", %{conn: conn, review: review} do
+      {:ok, view, _html} = live(conn, ~p"/r/#{review.token}")
+      refute has_element?(view, "#repoContext")
+    end
+
+    test "shows the repo name in the header and tab title", %{conn: conn} do
+      {:ok, review} =
+        Reviews.create_review(
+          anon_scope(),
+          [%{"path" => "plan.md", "content" => "# Plan"}],
+          0,
+          [],
+          [],
+          repo_name: "crit-web"
+        )
+
+      {:ok, view, _html} = live(conn, ~p"/r/#{review.token}")
+      assert has_element?(view, "#repoContext .header-repo-name", "crit-web")
+      assert page_title(view) == "crit-web · Crit — plan.md"
     end
 
     test "renders noindex + no-referrer meta for an unlisted review", %{

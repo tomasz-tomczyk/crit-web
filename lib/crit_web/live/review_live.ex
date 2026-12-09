@@ -133,7 +133,7 @@ defmodule CritWeb.ReviewLive do
          |> assign(:show_round_diff, false)
          |> assign(:prev_round_snapshots, %{})
          |> assign(:diff_mode, "split")
-         |> assign(:page_title, Reviews.display_filename(review))
+         |> assign(:page_title, review_page_title(review))
          |> assign(
            :meta_description,
            "Shared review of #{Reviews.display_filename(review)} on Crit. View inline comments and add your own feedback."
@@ -639,4 +639,14 @@ defmodule CritWeb.ReviewLive do
   def comment_policy_description(:open), do: "Anyone can comment, signed in or not."
   def comment_policy_description(:logged_in_only), do: "Only signed-in users can comment."
   def comment_policy_description(:disallowed), do: "Nobody can post new comments."
+
+  # Mirrors crit's formatReviewTitle: when the share carries a repo name it
+  # goes first, so tabs from different repos stay apart when the browser
+  # truncates them. Without one the title stays the review's label.
+  defp review_page_title(%{repo_name: repo_name} = review)
+       when is_binary(repo_name) and repo_name != "" do
+    "#{repo_name} · Crit — #{Reviews.display_filename(review)}"
+  end
+
+  defp review_page_title(review), do: Reviews.display_filename(review)
 end

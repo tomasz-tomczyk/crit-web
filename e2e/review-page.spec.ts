@@ -65,6 +65,70 @@ test.describe("Review Page — Loading", () => {
     }
   });
 
+  test("shows the repo name in the header and tab title only when shared", async ({ page, request }) => {
+    // The default review was shared without a repo name (older CLI).
+    await loadReview(page, token);
+    await expect(page.locator("#repoContext")).toHaveCount(0);
+    await expect(page).toHaveTitle("example.md");
+
+    const review = await createReview(request, { repoName: "crit-web" });
+    try {
+      await loadReview(page, review.token);
+      await expect(page.locator("#repoContext .header-repo-name")).toHaveText("crit-web");
+      await expect(page).toHaveTitle("crit-web · Crit — example.md");
+    } finally {
+      await deleteReview(request, review.deleteToken);
+    }
+  });
+
+  test("a long repo name shrinks with an ellipsis instead of wrapping the header", async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width: 800, height: 800 });
+    const review = await createReview(request, {
+      repoName: "a-very-long-repository-name-that-does-not-fit",
+      reviewRound: 3,
+    });
+    try {
+      await loadReview(page, review.token);
+      const name = page.locator("#repoContext .header-repo-name");
+      await expect(name).toBeVisible();
+      const m = await page.evaluate(() => {
+        const nameEl = document.querySelector("#repoContext .header-repo-name") as HTMLElement;
+        // Labels in the header that would wrap onto a second line if they
+        // shrank: the round label and every visible header button or link.
+        const labels = Array.from(
+          document.querySelectorAll(".crit-header-round, .crit-header button, .crit-header a")
+        ).filter((el) => (el as HTMLElement).offsetParent !== null) as HTMLElement[];
+        const wrapped = labels
+          .filter((el) => {
+            // A label on one line has all its text boxes at the same top.
+            // Only text nodes count: an icon sits at its own offset.
+            const tops = new Set<number>();
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              for (const r of Array.from(range.getClientRects())) {
+                if (r.width > 0) tops.add(Math.round(r.top));
+              }
+            }
+            return tops.size > 1;
+          })
+          .map((el) => el.innerText.trim());
+        return {
+          clipped: nameEl.scrollWidth > nameEl.clientWidth,
+          wrapped,
+          noScroll: document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+        };
+      });
+      expect(m).toEqual({ clipped: true, wrapped: [], noScroll: true });
+    } finally {
+      await deleteReview(request, review.deleteToken);
+    }
+  });
+
   test("shows comment navigation group", async ({ page }) => {
     await loadReview(page, token);
 

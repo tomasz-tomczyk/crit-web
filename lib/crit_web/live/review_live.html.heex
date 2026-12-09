@@ -35,6 +35,20 @@
         <a href="/dashboard" class="crit-header-title">
           <Layouts.review_logo />
         </a>
+        <%!-- Repository name, parity with crit's #branchContext chip. crit
+             shows "<repo> · <branch>"; crit-web has no branch, so only the
+             repo name. Older CLIs and plan sessions send none. --%>
+        <span
+          :if={@review.repo_name}
+          class="header-chip header-context"
+          id="repoContext"
+        >
+          <span class="header-context-names">
+            <span class="header-repo-name" id="repoName" title={@review.repo_name}>
+              {@review.repo_name}
+            </span>
+          </span>
+        </span>
         <%= if @review.review_round > 1 do %>
           <span class="crit-header-round">Round #{@review.review_round}</span>
         <% end %>

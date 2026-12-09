@@ -324,6 +324,7 @@ defmodule Crit.Reviews do
 
   Opts:
     * `:cli_args` — CLI arguments associated with the share action
+    * `:repo_name` — repository name shown in the review header (optional)
   """
   def create_review(
         %Scope{} = scope,
@@ -360,7 +361,8 @@ defmodule Crit.Reviews do
           |> Review.create_changeset(%{
             "review_round" => review_round || 0,
             "cli_args" => cli_args,
-            "review_type" => review_type
+            "review_type" => review_type,
+            "repo_name" => create_repo_name(Keyword.get(opts, :repo_name))
           })
           |> put_preview_title(review_type, cli_args)
           |> Ecto.Changeset.put_change(:comment_policy, comment_policy)
@@ -563,6 +565,18 @@ defmodule Crit.Reviews do
       review_changes =
         if cli_args, do: %{cli_args: cli_args}, else: %{}
 
+      # Older CLIs and plan sessions omit `repo_name`. Only a key that is
+      # present (even blank, which clears it) changes the stored value. A
+      # value the server does not store is dropped, keeping the old one:
+      # the name is a display hint and must not fail the share.
+      review_changes =
+        with {:ok, raw} <- Map.fetch(payload, "repo_name"),
+             {:ok, repo_name} <- Review.normalize_repo_name(raw) do
+          Map.put(review_changes, :repo_name, repo_name)
+        else
+          :error -> review_changes
+        end
+
       if content_changed?(review, files) do
         new_round = review.review_round + 1
         review_changes = Map.put(review_changes, :review_round, new_round)
@@ -631,6 +645,15 @@ defmodule Crit.Reviews do
           {:error, _step, reason, _changes} -> {:error, reason}
         end
       end
+    end
+  end
+
+  # `repo_name` is a display hint: a value the server does not store is
+  # dropped instead of failing the share.
+  defp create_repo_name(raw) do
+    case Review.normalize_repo_name(raw) do
+      {:ok, repo_name} -> repo_name
+      :error -> nil
     end
   end
 

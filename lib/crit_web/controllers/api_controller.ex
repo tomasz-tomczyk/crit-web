@@ -31,6 +31,7 @@ defmodule CritWeb.ApiController do
       true ->
         case Reviews.create_review(scope, files, review_round, comments, review_comments,
                cli_args: cli_args,
+               repo_name: params["repo_name"],
                org: org_slug,
                visibility: visibility,
                comment_policy: comment_policy,
@@ -103,6 +104,7 @@ defmodule CritWeb.ApiController do
                comments_with_file,
                review_comments,
                cli_args: cli_args,
+               repo_name: params["repo_name"],
                org: org_slug,
                visibility: visibility,
                comment_policy: comment_policy,
@@ -248,7 +250,7 @@ defmodule CritWeb.ApiController do
     # every comment". `review_round` is accepted and ignored; the server
     # owns the round counter.
     delete_token = params["delete_token"]
-    payload = Map.take(params, ["files", "comments", "review_round", "cli_args"])
+    payload = Map.take(params, ["files", "comments", "review_round", "cli_args", "repo_name"])
     scope = api_scope(conn)
 
     with {:ok, existing_review} <- get_upsert_review(token, delete_token),
@@ -265,6 +267,10 @@ defmodule CritWeb.ApiController do
 
         {:error, :unauthorized} ->
           conn |> put_status(401) |> json(%{error: "unauthorized"})
+
+        {:error, %Ecto.Changeset{} = changeset} ->
+          errors = Ecto.Changeset.traverse_errors(changeset, fn {msg, _opts} -> msg end)
+          conn |> put_status(422) |> json(%{error: "Validation failed", details: errors})
       end
     else
       {:error, :not_found} ->
