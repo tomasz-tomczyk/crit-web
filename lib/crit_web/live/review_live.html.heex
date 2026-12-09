@@ -672,20 +672,43 @@
       </CritWeb.Components.ReviewListingHeader.review_listing_header>
     </div>
   </div>
-  <%= if @comment_policy == :logged_in_only and not @can_comment? do %>
-    <div class="crit-signin-banner" role="status" aria-live="polite" data-test="signin-banner">
-      <div class="crit-signin-banner-inner">
-        <div class="crit-signin-pill">
-          <.icon name="hero-user" class="size-3" />
-          <span>Sign-in required</span>
+  <%!-- One sticky stack, so the two notices never sit on top of each other. --%>
+  <div class="crit-page-notices">
+    <%= if @comment_policy == :logged_in_only and not @can_comment? do %>
+      <div class="crit-signin-banner" role="status" aria-live="polite" data-test="signin-banner">
+        <div class="crit-signin-banner-inner">
+          <div class="crit-signin-pill">
+            <.icon name="hero-user" class="size-3" />
+            <span>Sign-in required</span>
+          </div>
+          <span class="crit-signin-banner-text">
+            Only signed-in users can comment on this review.
+          </span>
+          <Layouts.sign_in_button return_to={@current_path} class="ml-auto" />
         </div>
-        <span class="crit-signin-banner-text">
-          Only signed-in users can comment on this review.
-        </span>
-        <Layouts.sign_in_button return_to={@current_path} class="ml-auto" />
       </div>
-    </div>
-  <% end %>
+    <% end %>
+    <%= if @newer_round? do %>
+      <div
+        id="crit-new-round-banner"
+        class="crit-signin-banner"
+        role="status"
+        aria-live="polite"
+        data-test="new-round-banner"
+      >
+        <div class="crit-signin-banner-inner">
+          <div class="crit-signin-pill">
+            <.icon name="hero-arrow-path" class="size-3" />
+            <span>New version</span>
+          </div>
+          <span class="crit-signin-banner-text">
+            The author shared a newer version of this review. Reload to see it. After the reload, unsent line comments move to the general comment box, because their lines may have changed.
+          </span>
+          <.link href={@current_path} class="btn btn-sm crit-new-round-reload">Reload</.link>
+        </div>
+      </div>
+    <% end %>
+  </div>
   <%!--
     `phx-update="ignore"` on the main layout: every child node here
     (review-conversation cards, file-tree contents, the JS-appended

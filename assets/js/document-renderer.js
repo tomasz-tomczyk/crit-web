@@ -21,6 +21,7 @@ import {
 import { createSettingsPanel } from "./settings-panel"
 import { actionForEvent, eventToBinding, getBinding, groupsForMode, isReservedBinding } from "./shortcut-registry"
 import { pushMutation, mutationErrorMessage } from "./liveview-mutation"
+import { isStaleDraft, roundForPayload, stampRound } from "./comment-round"
 import {
   changeRendererSetting,
   codeHighlight,
@@ -673,7 +674,9 @@ function pushCommentMutation(ctx, event, payload, options = {}) {
   return pushMutation(ctx, event, payload, {
     ...options,
     onError(error) {
-      showToast(mutationErrorMessage(), 5000)
+      // A stale-round reply carries its own text (the lines moved under the
+      // reader); any other failure keeps the generic retry message.
+      showToast(error?.code === 'stale_round' ? error.message : mutationErrorMessage(), 5000)
       if (options.onError) options.onError(error)
     },
   })
@@ -697,6 +700,7 @@ function formKey(form) {
 
 function addForm(ctx, form) {
   form.formKey = formKey(form)
+  stampRound(form, ctx.reviewRound)
   const idx = ctx.activeForms.findIndex(f => f.formKey === form.formKey)
   if (idx >= 0) {
     ctx.activeForms[idx] = form
@@ -786,6 +790,9 @@ function openForm(ctx, newForm) {
   const fk = formKey(newForm)
   const existing = ctx.activeForms.find(f => f.formKey === fk)
   if (existing) {
+    // Picking the same lines again on the page as it is now moves the form
+    // onto the current round, as crit does with the file hash.
+    existing.reviewRound = ctx.reviewRound
     ctx.selectionStart = newForm.startLine
     ctx.selectionEnd = newForm.endLine
     render(ctx)
@@ -856,17 +863,26 @@ function saveOpenFormContent(ctx) {
 let commentCollapseOverrides = {}
 let draftTimers = {}
 
+const REVIEW_FORM_KEY = 'review:general'
+
+function isReviewComposeForm(formObj) {
+  return formObj.scope === 'review' && !formObj.editingId
+}
+
 function getDraftKey(reviewToken, formObj) {
+  if (isReviewComposeForm(formObj)) return `crit-draft-${reviewToken}-review`
   const prefix = formObj.filePath ? formObj.filePath + ':' : ''
   return `crit-draft-${reviewToken}-${prefix}${formObj.startLine}-${formObj.endLine}`
 }
 
 function saveDraft(reviewToken, body, formObj) {
   const key = getDraftKey(reviewToken, formObj)
-  localStorage.setItem(key, JSON.stringify({ body, savedAt: Date.now(), startLine: formObj.startLine, endLine: formObj.endLine, filePath: formObj.filePath || null }))
+  localStorage.setItem(key, JSON.stringify({ body, savedAt: Date.now(), startLine: formObj.startLine, endLine: formObj.endLine, filePath: formObj.filePath || null, scope: formObj.scope || 'line', round: formObj.reviewRound ?? null }))
 }
 
-function loadDraft(reviewToken, formObj) {
+// `round`: the round the form's lines belong to. A draft from another round
+// is not offered: its lines may hold other text now.
+function loadDraft(reviewToken, formObj, round = null) {
   const key = getDraftKey(reviewToken, formObj)
   const raw = localStorage.getItem(key)
   if (!raw) return null
@@ -876,6 +892,7 @@ function loadDraft(reviewToken, formObj) {
       localStorage.removeItem(key)
       return null
     }
+    if (round != null && isStaleDraft(draft, round)) return null
     return draft.body
   } catch (_) {
     localStorage.removeItem(key)
@@ -922,6 +939,7 @@ function refreshTemplateBars() {
 function restoreDrafts(ctx) {
   const prefix = `crit-draft-${ctx.reviewToken}-`
   let restored = false
+  const stale = []
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i)
     if (!key || !key.startsWith(prefix)) continue
@@ -935,9 +953,28 @@ function restoreDrafts(ctx) {
         continue
       }
 
+      // The general comment box's own draft reopens the box.
+      if (draft.scope === 'review') {
+        if (ctx.canComment !== false && draft.body && draft.body.trim() && !ctx.activeForms.some(f => f.formKey === REVIEW_FORM_KEY)) {
+          ctx.activeForms.push(newReviewComposeForm(draft.body))
+          restored = true
+        }
+        continue
+      }
+
       const startLine = draft.startLine
       const endLine = draft.endLine
       if (!startLine || !endLine) continue
+
+      // A form still open for this draft (reconnect) keeps its own state.
+      const openKey = formKey({ startLine, endLine, filePath: draft.filePath || null })
+      if (ctx.activeForms.some(form => form.formKey === openKey)) continue
+
+      // Lines picked in an older round may point at other text now.
+      if (isStaleDraft(draft, ctx.reviewRound)) {
+        if (draft.body && draft.body.trim()) stale.push({ key, body: draft.body })
+        continue
+      }
 
       let lineBlocks, totalLines
       if (ctx.multiFile && draft.filePath) {
@@ -974,12 +1011,10 @@ function restoreDrafts(ctx) {
         draftBody: draft.body || '',
         filePath: draft.filePath || null,
       }
-      formObj.formKey = formKey(formObj)
       // A reconnect can deliver init while this exact form is still open or
-      // awaiting acknowledgement. Keep its richer in-memory state (quote,
-      // scope, submitting flag) and retain the durable draft until the
-      // mutation's acknowledged success clears it.
-      if (ctx.activeForms.some(form => form.formKey === formObj.formKey)) continue
+      // awaiting acknowledgement; that case is skipped above, keeping its
+      // richer in-memory state (quote, scope, submitting flag) and the
+      // durable draft until the mutation's acknowledged success clears it.
       addForm(ctx, formObj)
       restored = true
     } catch (_) {
@@ -990,6 +1025,33 @@ function restoreDrafts(ctx) {
     render(ctx)
     showToast('Draft restored')
   }
+  if (stale.length > 0) moveStaleDraftsToReviewForm(ctx, stale)
+}
+
+function newReviewComposeForm(draftBody = '') {
+  return { formKey: REVIEW_FORM_KEY, scope: 'review', filePath: null, startLine: null, endLine: null, editingId: null, draftBody }
+}
+
+// Line drafts from an older round don't reopen on their lines: those lines
+// may hold other text now. Their text moves into the general comment box,
+// whose own saved draft takes it over, and the line drafts are removed. One
+// hand-over, so nothing is deleted later that the reader has not seen.
+function moveStaleDraftsToReviewForm(ctx, stale) {
+  if (ctx.canComment === false) return
+  let form = ctx.activeForms.find(f => f.formKey === REVIEW_FORM_KEY)
+  if (!form) {
+    form = newReviewComposeForm()
+    ctx.activeForms.push(form)
+  }
+  const section = document.getElementById('reviewConversation')
+  const ta = section && section.querySelector('.comment-form textarea')
+  const saved = loadDraft(ctx.reviewToken, form) || ''
+  const current = ta ? ta.value : (saved || form.draftBody || '')
+  form.draftBody = [current, ...stale.map(d => d.body)].filter(t => t && t.trim()).join('\n\n')
+  saveDraft(ctx.reviewToken, form.draftBody, form)
+  stale.forEach(d => localStorage.removeItem(d.key))
+  renderReviewConversation(ctx)
+  showToast('This review changed since you wrote a draft. Its lines may have moved, so the text is in the general comment box.', 6000)
 }
 
 // ===== Keyboard rows =====
@@ -4409,7 +4471,7 @@ function createCommentForm(formObj, ctx) {
   })
 
   // Restore draft
-  const savedDraft = loadDraft(ctx.reviewToken, formObj)
+  const savedDraft = loadDraft(ctx.reviewToken, formObj, roundForPayload(formObj, ctx.reviewRound))
   if (savedDraft) {
     textarea.value = savedDraft
   } else if (formObj.draftBody) {
@@ -4550,11 +4612,14 @@ function createInlineEditor(comment, formObj, ctx) {
 }
 
 // The add_comment payload for `body` on what `formObj` points at.
-function newCommentPayload(body, formObj) {
+// `review_round` is the round this page rendered: the server rejects a line
+// comment when the author has shared a newer round since.
+function newCommentPayload(body, formObj, ctx) {
   const payload = {
     body: body.trim(),
     file_path: formObj.filePath || null,
     scope: formObj.scope || 'line',
+    review_round: roundForPayload(formObj, ctx.reviewRound),
   }
   if (formObj.scope !== 'file' && formObj.scope !== 'review') {
     payload.start_line = formObj.startLine
@@ -4569,7 +4634,7 @@ function submitNewComment(body, formObj, ctx) {
   if (!body.trim() || formObj.submitting) return
   rememberKeyboardFocusFromForm(ctx, formObj)
   setFormSubmitting(ctx, formObj, true)
-  pushCommentMutation(ctx, "add_comment", newCommentPayload(body, formObj), {
+  pushCommentMutation(ctx, "add_comment", newCommentPayload(body, formObj, ctx), {
     onSuccess: () => {
       clearDraft(ctx.reviewToken, formObj)
       removeForm(ctx, formObj.formKey)
@@ -5044,11 +5109,10 @@ function openFileCommentForm(ctx, filePath) {
 }
 
 function openReviewCommentForm(ctx) {
-  const fk = 'review:general'
+  const fk = REVIEW_FORM_KEY
   if (ctx.activeForms.find(f => f.formKey === fk)) return
   closeEmptyForms(ctx, fk)
-  const form = { formKey: fk, scope: 'review', filePath: null, startLine: null, endLine: null, editingId: null }
-  ctx.activeForms.push(form)
+  ctx.activeForms.push(newReviewComposeForm())
   renderReviewConversation(ctx)
   scrollToReviewConversation(ctx)
   requestAnimationFrame(() => {
@@ -5113,6 +5177,14 @@ function renderCommentFormUI(ctx, formObj) {
     ? 'Leave a comment\u2026 (Ctrl+Enter to submit, Escape to cancel)'
     : 'Add a file comment\u2026 (Ctrl+Enter to submit, Escape to cancel)'
   textarea.value = formObj.draftBody || ''
+  // The general comment box keeps a saved draft, like line forms do.
+  if (isReviewComposeForm(formObj)) {
+    textarea.value = loadDraft(ctx.reviewToken, formObj) || formObj.draftBody || ''
+    textarea.addEventListener('input', () => {
+      formObj.draftBody = textarea.value
+      scheduleDraftSave(ctx.reviewToken, textarea.value, formObj)
+    })
+  }
   function submitForm() {
     if (isEdit) submitEditComment(formObj.editingId, textarea.value, formObj, ctx)
     else submitNewComment(textarea.value, formObj, ctx)
@@ -6400,7 +6472,7 @@ export const DocumentRenderer = {
       }
     })
 
-    ctx.handleEvent("init", async ({ comments, display_name, files, can_comment, is_admin }) => {
+    ctx.handleEvent("init", async ({ comments, display_name, files, can_comment, is_admin, review_round }) => {
       // The code renderer and each document's fence grammars load before the
       // first build, so code and fences paint highlighted (crit does the
       // same while loading files). Both resolve (plain text) on failure.
@@ -6415,6 +6487,11 @@ export const DocumentRenderer = {
       await loadPierre()
       await primeFences(ctx, (files || []).filter(f => !isCodeFile(f.path)).map(f => f.content))
       if (initSeq !== ctx._initSeq || ctx._destroyed) return
+      // A reconnect re-mounts with the current round and its files. Switch
+      // rounds only now, with the new files, so a form opened on the old
+      // text while loading keeps the old round. Forms already open keep
+      // theirs (stampRound) and are rejected if their lines are stale.
+      if (Number.isInteger(review_round)) ctx.reviewRound = review_round
 
       if (files && files.length > 1) {
         ctx.multiFile = true
@@ -6770,7 +6847,7 @@ export const DocumentRenderer = {
     // one step, as `c` then typing the template would. No form opens, and the
     // drafts of open forms on the same lines stay untouched.
     const submitTemplate = (form, text) => {
-      pushCommentMutation(ctx, "add_comment", newCommentPayload(text, form), {
+      pushCommentMutation(ctx, "add_comment", newCommentPayload(text, form, ctx), {
         onSuccess: () => render(ctx),
       })
     }

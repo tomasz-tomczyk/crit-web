@@ -12,6 +12,9 @@ defmodule CritWeb.ReviewLive do
 
   @pubsub Crit.PubSub
 
+  # Same text as crit's 409 toast for a line comment on a changed file.
+  @stale_round_message "This file changed after you selected these lines. Reload the file if needed, then select the lines again. Your text is kept."
+
   @impl true
   def mount(%{"token" => token}, session, socket) do
     scope = socket.assigns.current_scope
@@ -80,7 +83,8 @@ defmodule CritWeb.ReviewLive do
               files: files_data,
               can_comment: can_comment?(scope, review),
               is_admin: Crit.Authorization.admin?(scope),
-              review_type: to_string(review.review_type)
+              review_type: to_string(review.review_type),
+              review_round: review.review_round
             })
           else
             socket
@@ -131,6 +135,7 @@ defmodule CritWeb.ReviewLive do
              Reviews.has_round_snapshots?(review.id, review.review_round - 1)
          )
          |> assign(:show_round_diff, false)
+         |> assign(:newer_round?, false)
          |> assign(:prev_round_snapshots, %{})
          |> assign(:diff_mode, "split")
          |> assign(:page_title, review_page_title(review))
@@ -297,12 +302,19 @@ defmodule CritWeb.ReviewLive do
         if da = params["dom_anchor"], do: Map.put(a, "dom_anchor", da), else: a
       end)
 
-    case Reviews.create_comment(scope, review, attrs, file_path: file_path) do
+    opts = [file_path: file_path, rendered_round: rendered_round(params["review_round"])]
+
+    case Reviews.create_comment(scope, review, attrs, opts) do
       {:ok, comment} ->
         payload = %{comment: Reviews.serialize_comment(comment)}
         socket = push_event(socket, "comment_added", payload)
         broadcast_from_review(socket, {:comment_added, payload})
         {:reply, %{ok: true}, socket}
+
+      # The hook shows the text as a toast and keeps the draft, so no flash.
+      {:error, :stale_round} ->
+        {:reply, %{ok: false, code: "stale_round", error: @stale_round_message},
+         assign(socket, :newer_round?, true)}
 
       {:error, _changeset} ->
         message = "Failed to save comment."
@@ -550,6 +562,23 @@ defmodule CritWeb.ReviewLive do
       {:noreply, socket}
     end
   end
+
+  @impl true
+  # The author shared a new round. The page keeps the round it rendered (open
+  # forms and drafts stay put) and offers a reload; new line comments on the
+  # old round are rejected in add_comment.
+  def handle_info({:round_changed, review_id, round}, socket) do
+    review = socket.assigns.review
+
+    if review.id == review_id and round > review.review_round do
+      {:noreply, assign(socket, :newer_round?, true)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  defp rendered_round(round) when is_integer(round), do: round
+  defp rendered_round(_), do: nil
 
   defp broadcast_from_review(socket, message) do
     token = socket.assigns.review.token

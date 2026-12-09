@@ -114,8 +114,17 @@ defmodule Crit.Reviews do
   `author_identity = scope.identity`.
   Authenticated scope → `user_id = scope.user.id`, `author_identity = nil`.
 
+  The comment is saved against the review's current round, read from the
+  database: the `review` passed in may be a stale copy (a LiveView socket
+  loaded before the author shared a new round).
+
   Opts:
     * `:file_path` — file path the comment is anchored to
+    * `:rendered_round` — the round the client showed when the reader picked
+      the lines. If it is not the current round, a line comment is rejected
+      with `{:error, :stale_round}`: its line numbers point into the old text.
+      Comments with no line numbers (file/review scope, or a preview DOM
+      anchor) are saved. Omit it to skip the check.
   """
   def create_comment(%Scope{} = scope, %Review{} = review, attrs, opts \\ []) do
     with :ok <- check_comment_policy(scope, review) do
@@ -123,36 +132,74 @@ defmodule Crit.Reviews do
     end
   end
 
-  defp do_create_comment(%Scope{} = scope, %Review{id: review_id} = review, attrs, opts) do
-    user_id = Scope.user_id(scope)
-    identity = scope.identity
-    display_name = scope.display_name
-    file_path = Keyword.get(opts, :file_path)
-
-    changeset =
-      %Comment{}
-      |> Comment.create_changeset(attrs)
-      |> Ecto.Changeset.put_change(:review_id, review_id)
-      |> Ecto.Changeset.put_change(:author_identity, if(user_id, do: nil, else: identity))
-      |> Ecto.Changeset.put_change(:author_display_name, display_name)
-      |> Ecto.Changeset.put_change(:user_id, user_id)
-      |> then(fn cs ->
-        if file_path, do: Ecto.Changeset.put_change(cs, :file_path, file_path), else: cs
-      end)
-      |> maybe_stamp_anchor(review)
+  defp do_create_comment(%Scope{} = scope, %Review{} = review, attrs, opts) do
+    rendered_round = Keyword.get(opts, :rendered_round)
 
     Ecto.Multi.new()
-    |> Ecto.Multi.insert(:comment, changeset)
+    |> Ecto.Multi.run(:review, fn repo, _ -> lock_current_round(repo, review) end)
+    |> Ecto.Multi.run(:round_check, fn _repo, %{review: current} ->
+      check_rendered_round(current, attrs, rendered_round)
+    end)
+    |> Ecto.Multi.insert(:comment, fn %{review: current} ->
+      new_comment_changeset(scope, current, attrs, opts)
+    end)
     |> Ecto.Multi.run(:statistics, &Statistics.increment_comment/2)
     |> Repo.transaction()
     |> case do
-      {:ok, %{comment: comment}} ->
-        Notifications.record_activity(scope, review, comment)
+      {:ok, %{comment: comment, review: current}} ->
+        Notifications.record_activity(scope, current, comment)
         {:ok, comment}
+
+      {:error, :round_check, :stale_round, _changes} ->
+        {:error, :stale_round}
 
       {:error, :comment, changeset, _changes} ->
         {:error, changeset}
     end
+  end
+
+  # FOR SHARE holds off an upsert that would bump the round until this insert
+  # commits, and waits for one already in progress. The upsert takes the row
+  # FOR UPDATE before it reads comments, so it either sees this comment (and
+  # carries it forward) or has already moved the round (and the check below
+  # rejects stale lines).
+  defp lock_current_round(repo, %Review{id: id} = review) do
+    query = from r in Review, where: r.id == ^id, select: r.review_round, lock: "FOR SHARE"
+
+    case repo.one(query) do
+      nil -> {:ok, review}
+      round -> {:ok, %{review | review_round: round}}
+    end
+  end
+
+  defp check_rendered_round(_review, _attrs, nil), do: {:ok, :unchecked}
+
+  defp check_rendered_round(%Review{review_round: current}, attrs, rendered) do
+    if rendered != current and line_anchored?(attrs),
+      do: {:error, :stale_round},
+      else: {:ok, :current}
+  end
+
+  # Line numbers only mean something for the round they were picked in.
+  defp line_anchored?(attrs) do
+    (attrs["scope"] || "line") == "line" and is_nil(attrs["dom_anchor"])
+  end
+
+  defp new_comment_changeset(%Scope{} = scope, %Review{} = review, attrs, opts) do
+    user_id = Scope.user_id(scope)
+    file_path = Keyword.get(opts, :file_path)
+
+    %Comment{}
+    |> Comment.create_changeset(attrs)
+    |> Ecto.Changeset.put_change(:review_id, review.id)
+    |> Ecto.Changeset.put_change(:author_identity, if(user_id, do: nil, else: scope.identity))
+    |> Ecto.Changeset.put_change(:author_display_name, scope.display_name)
+    |> Ecto.Changeset.put_change(:user_id, user_id)
+    |> Ecto.Changeset.put_change(:review_round, review.review_round)
+    |> then(fn cs ->
+      if file_path, do: Ecto.Changeset.put_change(cs, :file_path, file_path), else: cs
+    end)
+    |> maybe_stamp_anchor(review)
   end
 
   defp check_comment_policy(_scope, %Review{comment_policy: :disallowed}),
@@ -271,6 +318,31 @@ defmodule Crit.Reviews do
       "review:#{updated.token}",
       {:policy_changed, updated.id, %{comment_policy: updated.comment_policy}}
     )
+  end
+
+  # Open review pages still show the old round. Tell them a newer one exists
+  # (same "review:#{token}" topic as above). Sent from the API process, so a
+  # plain broadcast reaches every LiveView.
+  defp broadcast_round_changed(%Review{} = review) do
+    Phoenix.PubSub.broadcast(
+      Crit.PubSub,
+      "review:#{review.token}",
+      {:round_changed, review.id, review.review_round}
+    )
+  end
+
+  # Another upsert bumped the round after this one read the review: the
+  # snapshots just written use a round number that is no longer next. Fail
+  # (the transaction rolls back) rather than write the same round twice.
+  defp lock_round_for_bump(repo, %Review{id: id, review_round: expected}) do
+    query =
+      from r in Review, where: r.id == ^id, select: r.review_round, lock: "FOR NO KEY UPDATE"
+
+    case repo.one(query) do
+      ^expected -> {:ok, expected}
+      nil -> {:error, :not_found}
+      _other -> {:error, :round_conflict}
+    end
   end
 
   defp fetch_review_for_owner(%Scope{} = scope, review_id) do
@@ -554,6 +626,8 @@ defmodule Crit.Reviews do
   `[]`, replaces stored comments and is saved at the line numbers it sends.
 
   Returns {:ok, :updated, review}, {:ok, :no_changes, review}, or {:error, reason}.
+  `{:error, :round_conflict}` means another share of the same review bumped
+  the round at the same time; nothing was saved and the client can retry.
   """
   def upsert_review(%Scope{} = scope, token, delete_token, payload) do
     user_id = Scope.user_id(scope)
@@ -588,6 +662,13 @@ defmodule Crit.Reviews do
             {:error, _} = error -> error
           end
         end)
+        # Lock the row before reading comments: a comment insert in flight
+        # (create_comment holds it FOR SHARE) commits first and is carried
+        # forward; a later one waits and sees the new round. NO KEY UPDATE
+        # still lets replies and snapshots take their FK key-share locks.
+        |> Ecto.Multi.run(:lock, fn repo, _changes ->
+          lock_round_for_bump(repo, review)
+        end)
         |> Ecto.Multi.run(:comments, fn _repo, _changes ->
           case apply_comment_payload(review, payload, files, user_id) do
             :ok -> {:ok, :ok}
@@ -606,6 +687,7 @@ defmodule Crit.Reviews do
               |> Enum.sum()
 
             Statistics.increment_content(length(files), total_bytes, total_lines)
+            broadcast_round_changed(updated)
             {:ok, :updated, updated}
 
           {:error, _step, reason, _changes} ->
