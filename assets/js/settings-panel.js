@@ -337,6 +337,10 @@ export function createSettingsPanel(adapter) {
         const event = new CustomEvent('phx:set-theme', { bubbles: true })
         btn.dataset.phxTheme = theme
         btn.dispatchEvent(event)
+        // app.js's setTheme marks every [data-phx-theme] with aria-checked.
+        // The pill carries aria-pressed, so drop the borrowed attribute.
+        delete btn.dataset.phxTheme
+        btn.removeAttribute('aria-checked')
         pane.querySelectorAll('[data-settings-theme]').forEach(function(b) {
           const on = b.dataset.settingsTheme === theme
           b.classList.toggle('active', on)
@@ -489,7 +493,8 @@ export function createSettingsPanel(adapter) {
         if (s.id && !s.fixed) {
           const customized = isCustomized(s.id) ? ' is-customized' : ''
           key = '<button type="button" class="shortcut-binding' + customized + '" data-shortcut-id="' + escapeHtml(s.id) +
-            '" aria-label="Change shortcut for ' + escapeHtml(s.action) + '">' + key + '</button>'
+            '" data-shortcut-action="' + escapeHtml(s.action) +
+            '" aria-pressed="false" aria-label="Change shortcut for ' + escapeHtml(s.action) + '">' + key + '</button>'
         }
         html += '<tr><td>' + key + '</td><td>' + escapeHtml(s.action) + '</td></tr>'
       })
@@ -505,8 +510,10 @@ export function createSettingsPanel(adapter) {
       html += '<table class="shortcuts-table">'
       keyed.forEach(function(t) {
         const label = templates.templateLabel(t)
+        const action = 'Comment "' + label + '"'
         html += '<tr><td><button type="button" class="shortcut-binding" data-template-index="' + t.index +
-          '" aria-label="' + escapeHtml('Change shortcut for Comment "' + label + '"') + '">' + bindingHtml(t.shortcut) + '</button></td>' +
+          '" data-shortcut-action="' + escapeHtml(action) +
+          '" aria-pressed="false" aria-label="' + escapeHtml('Change shortcut for ' + action) + '">' + bindingHtml(t.shortcut) + '</button></td>' +
           '<td>' + (t.emoji ? '<span class="shortcut-template-emoji" aria-hidden="true">' + escapeHtml(t.emoji) + '</span>' : '') +
           'Comment the selection: ' + escapeHtml(label) + '</td></tr>'
       })
@@ -528,16 +535,25 @@ export function createSettingsPanel(adapter) {
         const item = templates.getTemplateItems()[templateIndex]
         return item ? item.shortcut : ''
       }
+      const action = button.dataset.shortcutAction || 'shortcut'
+      // Back to the idle state, as in crit: label, aria-pressed and binding.
+      const restore = () => {
+        button.classList.remove('is-capturing')
+        button.setAttribute('aria-pressed', 'false')
+        button.setAttribute('aria-label', 'Change shortcut for ' + action)
+        button.innerHTML = bindingHtml(currentBinding())
+      }
       button.addEventListener('click', () => {
         button.classList.add('is-capturing')
+        button.setAttribute('aria-pressed', 'true')
+        button.setAttribute('aria-label', 'Press new keys for ' + action)
         button.innerHTML = '<kbd>Press keys…</kbd>'
       })
       button.addEventListener('blur', event => {
         if (!button.classList.contains('is-capturing')) return
         const next = event.relatedTarget
         if (next?.closest?.('.shortcut-binding, .shortcut-reset-all')) {
-          button.classList.remove('is-capturing')
-          button.innerHTML = bindingHtml(currentBinding())
+          restore()
           return
         }
         rerender()
@@ -553,8 +569,7 @@ export function createSettingsPanel(adapter) {
         const id = button.dataset.shortcutId
 
         const reject = message => {
-          button.classList.remove('is-capturing')
-          button.innerHTML = bindingHtml(currentBinding())
+          restore()
           showError(message)
         }
         if (templateIndex >= 0) {
@@ -628,6 +643,41 @@ export function createSettingsPanel(adapter) {
 
   // templates options reach the Comment templates tab: { expand: index | 'new', text }.
   let templatesOptions
+  // aria-modal dialog: focus moves in on open and Tab stays inside, as in
+  // crit's crit-settings-overlay.js.
+  const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  let trapHandler = null
+  function releaseTrap() {
+    if (trapHandler) {
+      overlay.removeEventListener('keydown', trapHandler)
+      trapHandler = null
+    }
+  }
+  // Hidden panes have no layout; a closed <details> hides all but its summary.
+  function isTabbable(node) {
+    if (node.offsetParent === null) return false
+    const closed = node.closest('details:not([open])')
+    return !closed || node.parentElement === closed && node.tagName === 'SUMMARY'
+  }
+  function trapFocus() {
+    releaseTrap()
+    trapHandler = function(e) {
+      if (e.key !== 'Tab') return
+      const nodes = Array.from(overlay.querySelectorAll(FOCUSABLE)).filter(isTabbable)
+      if (nodes.length === 0) return
+      const first = nodes[0]
+      const last = nodes[nodes.length - 1]
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus() }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
+    }
+    overlay.addEventListener('keydown', trapHandler)
+    const firstFocusable = overlay.querySelector(FOCUSABLE)
+    // Leave focus alone when a pane already put it inside (a template editor).
+    if (firstFocusable) requestAnimationFrame(function() {
+      if (!overlay.contains(document.activeElement)) firstFocusable.focus()
+    })
+  }
+
   function open(tab, options) {
     templatesOptions = tab === 'templates' ? options : undefined
     panelTab = tab || 'settings'
@@ -640,10 +690,12 @@ export function createSettingsPanel(adapter) {
     }
     switchTab(panelTab)
     renderShortcutsPane()
+    trapFocus()
   }
 
   function close() {
     panelOpen = false
+    releaseTrap()
     overlay.classList.remove('active')
     adapter.onClose?.()
   }
@@ -658,6 +710,8 @@ export function createSettingsPanel(adapter) {
   // Arrow keys move between tabs (ARIA tabs pattern).
   on(overlay.querySelector('.settings-tabs[role="tablist"]'), 'keydown', function(e) {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    // Only the tabs themselves; the Close button also sits in this row.
+    if (!e.target.closest('.settings-tab[data-tab]')) return
     const tabBtns = Array.from(overlay.querySelectorAll('.settings-tab[data-tab]'))
     const current = tabBtns.findIndex(function(t) { return t.getAttribute('aria-selected') === 'true' })
     if (current === -1) return
@@ -677,6 +731,7 @@ export function createSettingsPanel(adapter) {
     destroy: function() {
       listeners.forEach(function(l) { l[0].removeEventListener(l[1], l[2]) })
       if (panelOpen) close()
+      releaseTrap()
     },
   }
 }

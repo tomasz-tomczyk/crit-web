@@ -80,9 +80,54 @@ test.describe("Code display and theme settings", () => {
     await expect(page.getByRole("tabpanel", { name: "Comment templates" })).toBeVisible();
 
     await settingsTab.click();
+    await settingsTab.focus();
     await page.keyboard.press("ArrowLeft");
     await expect(aboutTab).toHaveAttribute("aria-selected", "true");
     await expect(aboutTab).toBeFocused();
+
+    // The Close button sits in the tab row; arrows there do not switch tabs.
+    const close = page.locator("#settingsClose");
+    await close.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(aboutTab).toHaveAttribute("aria-selected", "true");
+    await expect(close).toBeFocused();
+  });
+
+  test("the settings dialog takes focus and keeps Tab inside", async ({ page }) => {
+    await openSettings(page);
+    const dialog = page.getByRole("dialog", { name: "Settings" });
+    await expect(page.getByRole("tab", { name: "Settings" })).toBeFocused();
+    // Shift+Tab from the first element wraps to the last one, still inside.
+    await page.keyboard.press("Shift+Tab");
+    await expect(page.getByRole("tab", { name: "Settings" })).not.toBeFocused();
+    expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("tab", { name: "Settings" })).toBeFocused();
+  });
+
+  test("the theme pill says which theme is on", async ({ page }) => {
+    await openSettings(page);
+    const dark = page.locator('[data-settings-theme="dark"]');
+    await dark.click();
+    await expect(dark).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('[data-settings-theme][aria-pressed="true"]')).toHaveCount(1);
+    await expect(dark).not.toHaveAttribute("aria-checked", /.*/);
+  });
+
+  test("a shortcut button says when it is waiting for keys", async ({ page }) => {
+    await openSettings(page);
+    await page.getByRole("tab", { name: "Shortcuts" }).click();
+    const binding = page.locator(".shortcut-binding[data-shortcut-id]").first();
+    const action = await binding.getAttribute("data-shortcut-action");
+    await expect(binding).toHaveAttribute("aria-pressed", "false");
+    await expect(binding).toHaveAttribute("aria-label", `Change shortcut for ${action}`);
+    await binding.click();
+    await expect(binding).toHaveAttribute("aria-pressed", "true");
+    await expect(binding).toHaveAttribute("aria-label", `Press new keys for ${action}`);
+    await page.keyboard.press("Escape");
+    const idle = page.locator(`.shortcut-binding[data-shortcut-action="${action}"]`);
+    await expect(idle).toHaveAttribute("aria-pressed", "false");
+    await expect(idle).toHaveAttribute("aria-label", `Change shortcut for ${action}`);
   });
 
   test("the width and button style pills say which option is on", async ({ page }) => {
