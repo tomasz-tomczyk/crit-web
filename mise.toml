@@ -3,8 +3,10 @@ erlang = "28.1"
 elixir = "1.19.5-otp-28"
 
 [env]
-PORT = "4000"
-DB_NAME = "crit_dev"
+# PORT and DB_NAME use get_env so an exported value wins. A plain string
+# here overrides the shell, so `DB_NAME=x mix ecto.reset` would reset crit_dev.
+PORT = "{{ get_env(name='PORT', default='4000') }}"
+DB_NAME = "{{ get_env(name='DB_NAME', default='crit_dev') }}"
 # Default to 5433 — the host port the crit-web-postgres container maps to
 # (5433 host -> 5432 container). This makes `mise exec`/`mise run` work in
 # non-interactive shells without anyone exporting DB_PORT. An explicit
