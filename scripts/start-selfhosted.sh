@@ -32,9 +32,8 @@ export MIX_ENV=dev
 
 cd "$(dirname "$0")/.."
 
-# NOTE: this repo's mise.toml hardcodes PORT, DB_NAME, etc. in [env], which
-# overrides anything we export here. Re-injecting via `env ... mix` AFTER
-# `mise exec --` puts the right values on the actual process.
+# Pass these with `env` after `mise exec --` so they win even when
+# mise.toml's [env] sets the same variable outright.
 ENV_OVERRIDES=(
   "PORT=$PORT"
   "DB_NAME=$DB_NAME"
