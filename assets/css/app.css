@@ -2275,8 +2275,8 @@ html[data-theme="light"] .crit-toggle-btn--active {
   position: fixed;
   top: 0;
   left: 0;
-  /* Same layer as crit: above menus and the prompt overlay, under settings (400). */
-  z-index: 310;
+  /* Above menus (100), under the prompt modal (200) and settings (400). */
+  z-index: 150;
   display: flex;
   align-items: center;
   padding: 3px;
@@ -2302,8 +2302,7 @@ html[data-theme="light"] .crit-toggle-btn--active {
 }
 .crit-selection-toolbar-btn:hover { background: var(--crit-editor-bg-hover); }
 .crit-selection-toolbar-btn:focus-visible { outline: none; box-shadow: var(--crit-focus); }
-.crit-selection-toolbar-icon { display: inline-flex; color: var(--crit-fg-secondary); }
-.crit-selection-toolbar-icon svg { width: 14px; height: 14px; }
+.crit-selection-toolbar-icon { display: inline-flex; }
 /* Comment's icon: the "+" of the line gutter (.line-add), a size smaller. */
 .crit-selection-toolbar-add {
   display: inline-flex;
@@ -3076,18 +3075,36 @@ body.comments-panel-anim #commentsPanelResizer {
 .template-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 0;
   font-size: 11px;
-  padding: 2px 8px;
+  padding: 0;
   border: 1px solid var(--crit-border);
   border-radius: 12px;
   background: var(--crit-editor-bg);
   color: var(--crit-editor-fg-secondary);
-  cursor: pointer;
   line-height: 1.4;
   max-width: 220px;
   transition: border-color 0.15s, color 0.15s;
 }
+
+/* Chip buttons (insert, edit): no button chrome; they carry the padding. */
+.template-chip-insert,
+.template-chip-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 4px 2px 8px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.template-chip-insert:last-child { padding-right: 8px; }
+.template-chip-insert:focus-visible,
+.template-chip-edit:focus-visible { outline: none; box-shadow: var(--crit-focus); }
 
 .template-chip:hover {
   border-color: var(--crit-brand);
@@ -3188,8 +3205,8 @@ body.comments-panel-anim #commentsPanelResizer {
 }
 .template-chip-emoji { flex-shrink: 0; }
 .template-chip-edit {
-  display: inline-flex;
   flex-shrink: 0;
+  padding: 2px 8px 2px 0;
   color: var(--crit-editor-fg-muted);
 }
 .template-chip-edit:hover { color: var(--crit-brand); }
