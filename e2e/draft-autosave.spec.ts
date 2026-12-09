@@ -101,6 +101,69 @@ test.describe("Draft Autosave", () => {
     await expect(page.locator(".comment-form textarea")).toHaveValue("Saved draft for reload");
   });
 
+  test("a line draft from an older round moves to the general comment box", async ({
+    page,
+  }) => {
+    await loadReview(page, token);
+
+    await page.locator(".line-gutter").first().click();
+    const textarea = page.locator(".comment-form textarea");
+    await expect(textarea).toBeVisible({ timeout: 5_000 });
+    await textarea.fill("Draft from the old version");
+
+    // The saved draft records the round it was written in.
+    await expect.poll(() =>
+      page.evaluate(() => {
+        const key = Object.keys(localStorage).find((k) => k.startsWith("crit-draft-"));
+        return key ? JSON.parse(localStorage.getItem(key)!).round : null;
+      })
+    ).not.toBeNull();
+
+    // Pretend the author shared a new round since: the draft is now one behind.
+    // The general comment box already has a saved draft of its own.
+    const lineKey = await page.evaluate((t) => {
+      const key = Object.keys(localStorage).find((k) => k.startsWith("crit-draft-"))!;
+      const draft = JSON.parse(localStorage.getItem(key)!);
+      draft.round = draft.round - 1;
+      localStorage.setItem(key, JSON.stringify(draft));
+      localStorage.setItem(
+        `crit-draft-${t}-review`,
+        JSON.stringify({ body: "General draft", savedAt: Date.now(), scope: "review" })
+      );
+      return key;
+    }, token);
+
+    await loadReview(page, token);
+
+    // Not reopened on its lines; both texts are in the general comment box,
+    // and its saved draft took them over from the line draft.
+    await expect(page.locator("#document-renderer .comment-form")).toHaveCount(0);
+    const general = page.locator("#reviewConversation .comment-form textarea");
+    const both = "General draft\n\nDraft from the old version";
+    await expect(general).toHaveValue(both, { timeout: 5_000 });
+    const stored = await page.evaluate(
+      ([t, k]) => ({
+        line: localStorage.getItem(k),
+        general: JSON.parse(localStorage.getItem(`crit-draft-${t}-review`) || "null")?.body,
+      }),
+      [token, lineKey]
+    );
+    expect(stored).toEqual({ line: null, general: both });
+
+    // A reload keeps the text, and sending it clears the draft.
+    await loadReview(page, token);
+    await expect(general).toHaveValue(both, { timeout: 5_000 });
+    await general.press("ControlOrMeta+Enter");
+    await expect(page.locator("#reviewConversation")).toContainText("Draft from the old version", {
+      timeout: 5_000,
+    });
+    await expect.poll(() =>
+      page.evaluate(
+        () => Object.keys(localStorage).filter((k) => k.startsWith("crit-draft-")).length
+      )
+    ).toBe(0);
+  });
+
   test("submitting comment clears the draft", async ({ page }) => {
     await loadReview(page, token);
 

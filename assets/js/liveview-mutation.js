@@ -9,6 +9,7 @@ export async function pushMutation(hook, event, payload, options = {}) {
     const reply = await hook.pushEvent(event, payload)
     if (reply?.ok === false) {
       const error = new Error(reply.error || DEFAULT_ERROR_MESSAGE)
+      if (reply.code) error.code = reply.code
       if (options.onError) options.onError(error)
       return { ok: false, error, reply }
     }

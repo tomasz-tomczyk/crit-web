@@ -1932,6 +1932,21 @@ mark.quote-highlight:not([data-comment-id^="draft-"]) { cursor: pointer; }
   color: var(--crit-fg-primary);
 }
 
+/* Sign-in banner and new-round notice stick together as one stack. */
+.crit-page-notices {
+  position: sticky;
+  top: var(--crit-header-height, 0px);
+  z-index: 99;
+}
+.crit-page-notices > .crit-signin-banner { position: static; }
+
+/* New-round notice: reuses the sign-in banner layout above. */
+.crit-new-round-reload {
+  margin-left: auto;
+  flex-shrink: 0;
+  text-decoration: none;
+}
+
 /* Hide all comment-creation affordances when policy disallows new comments. */
 /* Existing comments + their resolve/edit/delete controls render unchanged.  */
 /* Class is server-rendered on .crit-page (review_live.html.heex) so it's    */

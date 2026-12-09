@@ -271,6 +271,11 @@ defmodule CritWeb.ApiController do
         {:error, %Ecto.Changeset{} = changeset} ->
           errors = Ecto.Changeset.traverse_errors(changeset, fn {msg, _opts} -> msg end)
           conn |> put_status(422) |> json(%{error: "Validation failed", details: errors})
+
+        {:error, :round_conflict} ->
+          conn
+          |> put_status(409)
+          |> json(%{error: "The review was shared again at the same time. Share again."})
       end
     else
       {:error, :not_found} ->

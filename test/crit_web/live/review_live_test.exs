@@ -1625,4 +1625,119 @@ defmodule CritWeb.ReviewLiveTest do
       assert hd(parent.replies).body == "own reply"
     end
   end
+
+  describe "new round shared while the page is open" do
+    defp reshare(review, content) do
+      {:ok, :updated, updated} =
+        Reviews.upsert_review(anon_scope(), review.token, review.delete_token, %{
+          "files" => [%{"path" => "test.md", "content" => content}]
+        })
+
+      updated
+    end
+
+    test "init sends the round the page rendered", %{conn: conn, review: review} do
+      {:ok, view, _html} = live(conn, ~p"/r/#{review.token}")
+      round = review.review_round
+      assert_push_event view, "init", %{review_round: ^round}
+    end
+
+    test "the page shows a reload notice", %{conn: conn, review: review} do
+      {:ok, view, _html} = live(conn, ~p"/r/#{review.token}")
+      refute has_element?(view, "#crit-new-round-banner")
+
+      reshare(review, "# Changed\n\nNew text")
+
+      assert render(view) =~ "newer version"
+      assert has_element?(view, "#crit-new-round-banner a", "Reload")
+    end
+
+    test "a line comment on the old round is rejected and not saved",
+         %{conn: conn, review: review} do
+      {:ok, view, _html} = live(conn, ~p"/r/#{review.token}")
+      old_round = review.review_round
+      reshare(review, "# Changed\n\nNew text")
+
+      reply =
+        view
+        |> element("#document-renderer")
+        |> render_hook("add_comment", %{
+          "start_line" => 1,
+          "end_line" => 1,
+          "body" => "on old lines",
+          "review_round" => old_round
+        })
+
+      assert reply =~ "newer version"
+      assert Reviews.list_comments(review) == []
+    end
+
+    test "the reply names the stale round so the hook keeps the draft",
+         %{conn: conn, review: review} do
+      {:ok, view, _html} = live(conn, ~p"/r/#{review.token}")
+      old_round = review.review_round
+      reshare(review, "# Changed\n\nNew text")
+
+      render_hook(view, "add_comment", %{
+        "start_line" => 1,
+        "end_line" => 1,
+        "body" => "on old lines",
+        "review_round" => old_round
+      })
+
+      assert_reply view, %{ok: false, code: "stale_round", error: error}
+      assert error =~ "This file changed after you selected these lines."
+    end
+
+    test "a broadcast for a round the page already has shows no notice",
+         %{conn: conn, review: review} do
+      {:ok, view, _html} = live(conn, ~p"/r/#{review.token}")
+
+      for round <- [review.review_round, review.review_round - 1] do
+        send(view.pid, {:round_changed, review.id, round})
+      end
+
+      send(view.pid, {:round_changed, Ecto.UUID.generate(), review.review_round + 5})
+
+      refute has_element?(view, "#crit-new-round-banner")
+    end
+
+    test "a stale_round rejection shows the notice even without a broadcast",
+         %{conn: conn, review: review} do
+      {:ok, view, _html} = live(conn, ~p"/r/#{review.token}")
+
+      # Move the round on in the DB only, so no broadcast reaches the page.
+      review
+      |> Ecto.Changeset.change(review_round: review.review_round + 1)
+      |> Crit.Repo.update!()
+
+      render_hook(view, "add_comment", %{
+        "start_line" => 1,
+        "end_line" => 1,
+        "body" => "on old lines",
+        "review_round" => review.review_round
+      })
+
+      assert_reply view, %{ok: false, code: "stale_round"}
+      assert has_element?(view, "#crit-new-round-banner")
+      assert Reviews.list_comments(review) == []
+    end
+
+    test "a line comment on the current round saves with that round",
+         %{conn: conn, review: review} do
+      updated = reshare(review, "# Changed\n\nNew text")
+      {:ok, view, _html} = live(conn, ~p"/r/#{review.token}")
+
+      render_hook(view, "add_comment", %{
+        "start_line" => 1,
+        "end_line" => 1,
+        "body" => "current",
+        "review_round" => updated.review_round
+      })
+
+      assert_reply view, %{ok: true}
+      assert [comment] = Reviews.list_comments(review)
+      assert comment.review_round == updated.review_round
+    end
+  end
 end
