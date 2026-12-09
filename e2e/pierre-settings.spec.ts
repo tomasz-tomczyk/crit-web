@@ -63,6 +63,91 @@ test.describe("Code display and theme settings", () => {
     await expect(page.getByRole("link", { name: "Preview all themes" })).toHaveAttribute("href", "/themes");
   });
 
+  test("settings is a dialog with tabs that arrow keys move between", async ({ page }) => {
+    await openSettings(page);
+    await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+    const settingsTab = page.getByRole("tab", { name: "Settings" });
+    const templatesTab = page.getByRole("tab", { name: "Comment templates" });
+    const aboutTab = page.getByRole("tab", { name: "About" });
+    await expect(settingsTab).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tabpanel", { name: "Settings" })).toBeVisible();
+
+    await settingsTab.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(templatesTab).toHaveAttribute("aria-selected", "true");
+    await expect(templatesTab).toBeFocused();
+    await expect(settingsTab).toHaveAttribute("aria-selected", "false");
+    await expect(page.getByRole("tabpanel", { name: "Comment templates" })).toBeVisible();
+
+    await settingsTab.click();
+    await settingsTab.focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(aboutTab).toHaveAttribute("aria-selected", "true");
+    await expect(aboutTab).toBeFocused();
+
+    // The Close button sits in the tab row; arrows there do not switch tabs.
+    const close = page.locator("#settingsClose");
+    await close.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(aboutTab).toHaveAttribute("aria-selected", "true");
+    await expect(close).toBeFocused();
+  });
+
+  test("the settings dialog takes focus and keeps Tab inside", async ({ page }) => {
+    await openSettings(page);
+    const dialog = page.getByRole("dialog", { name: "Settings" });
+    await expect(page.getByRole("tab", { name: "Settings" })).toBeFocused();
+    // Shift+Tab from the first element wraps to the last one, still inside.
+    await page.keyboard.press("Shift+Tab");
+    await expect(page.getByRole("tab", { name: "Settings" })).not.toBeFocused();
+    expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("tab", { name: "Settings" })).toBeFocused();
+  });
+
+  test("the theme pill says which theme is on", async ({ page }) => {
+    await openSettings(page);
+    const dark = page.locator('[data-settings-theme="dark"]');
+    await dark.click();
+    await expect(dark).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('[data-settings-theme][aria-pressed="true"]')).toHaveCount(1);
+    await expect(dark).not.toHaveAttribute("aria-checked", /.*/);
+  });
+
+  test("a shortcut button says when it is waiting for keys", async ({ page }) => {
+    await openSettings(page);
+    await page.getByRole("tab", { name: "Shortcuts" }).click();
+    const binding = page.locator(".shortcut-binding[data-shortcut-id]").first();
+    const action = await binding.getAttribute("data-shortcut-action");
+    await expect(binding).toHaveAttribute("aria-pressed", "false");
+    await expect(binding).toHaveAttribute("aria-label", `Change shortcut for ${action}`);
+    await binding.click();
+    await expect(binding).toHaveAttribute("aria-pressed", "true");
+    await expect(binding).toHaveAttribute("aria-label", `Press new keys for ${action}`);
+    await page.keyboard.press("Escape");
+    const idle = page.locator(`.shortcut-binding[data-shortcut-action="${action}"]`);
+    await expect(idle).toHaveAttribute("aria-pressed", "false");
+    await expect(idle).toHaveAttribute("aria-label", `Change shortcut for ${action}`);
+  });
+
+  test("the width and button style pills say which option is on", async ({ page }) => {
+    await openSettings(page);
+    const wide = page.locator('[data-settings-width="wide"]');
+    await expect(page.locator('[data-settings-width="default"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(wide).toHaveAttribute("aria-pressed", "false");
+    await wide.click();
+    await expect(wide).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('[data-settings-width="default"]')).toHaveAttribute("aria-pressed", "false");
+
+    await page.locator("#toolbarAdvanced summary").click();
+    const styles = page.locator("[data-toolbar-style]");
+    await expect(page.locator('[data-toolbar-style][aria-pressed="true"]')).toHaveCount(1);
+    const last = styles.last();
+    await last.click();
+    await expect(last).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('[data-toolbar-style][aria-pressed="true"]')).toHaveCount(1);
+  });
+
   test("a dark theme re-themes the page, code and fences, and persists", async ({ page }) => {
     const html = page.locator("html");
     await expect(html).toHaveAttribute("data-crit-palette", "tokyo-night");

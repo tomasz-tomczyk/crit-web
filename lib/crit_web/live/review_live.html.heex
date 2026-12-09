@@ -328,20 +328,90 @@
   </div>
 
   <%!-- Settings panel modal --%>
-  <div id="settingsOverlay" class="settings-overlay">
+  <div
+    id="settingsOverlay"
+    class="settings-overlay"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Settings"
+  >
     <div class="settings-dialog">
-      <div class="settings-tabs">
-        <button class="settings-tab active" data-tab="settings">Settings</button>
-        <button class="settings-tab" data-tab="templates" id="tab-templates">Comment templates</button>
-        <button class="settings-tab" data-tab="shortcuts">Shortcuts</button>
-        <button class="settings-tab" data-tab="about">About</button>
+      <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+        <button
+          class="settings-tab active"
+          data-tab="settings"
+          role="tab"
+          aria-selected="true"
+          aria-controls="settingsPane"
+          id="tab-settings"
+        >
+          Settings
+        </button>
+        <button
+          class="settings-tab"
+          data-tab="templates"
+          role="tab"
+          aria-selected="false"
+          aria-controls="templatesPane"
+          id="tab-templates"
+        >
+          Comment templates
+        </button>
+        <button
+          class="settings-tab"
+          data-tab="shortcuts"
+          role="tab"
+          aria-selected="false"
+          aria-controls="shortcutsPane"
+          id="tab-shortcuts"
+        >
+          Shortcuts
+        </button>
+        <button
+          class="settings-tab"
+          data-tab="about"
+          role="tab"
+          aria-selected="false"
+          aria-controls="aboutPane"
+          id="tab-about"
+        >
+          About
+        </button>
         <button class="settings-tab-close" id="settingsClose" aria-label="Close">&#x2715;</button>
       </div>
       <div class="settings-content">
-        <div class="settings-pane active" data-pane="settings" id="settingsPane"></div>
-        <div class="settings-pane" data-pane="templates" id="templatesPane"></div>
-        <div class="settings-pane" data-pane="shortcuts" id="shortcutsPane"></div>
-        <div class="settings-pane" data-pane="about" id="aboutPane"></div>
+        <div
+          class="settings-pane active"
+          data-pane="settings"
+          id="settingsPane"
+          role="tabpanel"
+          aria-labelledby="tab-settings"
+        >
+        </div>
+        <div
+          class="settings-pane"
+          data-pane="templates"
+          id="templatesPane"
+          role="tabpanel"
+          aria-labelledby="tab-templates"
+        >
+        </div>
+        <div
+          class="settings-pane"
+          data-pane="shortcuts"
+          id="shortcutsPane"
+          role="tabpanel"
+          aria-labelledby="tab-shortcuts"
+        >
+        </div>
+        <div
+          class="settings-pane"
+          data-pane="about"
+          id="aboutPane"
+          role="tabpanel"
+          aria-labelledby="tab-about"
+        >
+        </div>
       </div>
     </div>
   </div>
