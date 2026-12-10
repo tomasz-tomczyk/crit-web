@@ -8,6 +8,7 @@ export function isBotAuthor(c) {
 export function buildBotBadge() {
   const badge = document.createElement('span')
   badge.className = 'crit-author-badge crit-author-badge--bot'
+  badge.title = 'Service account'
   badge.textContent = 'bot'
   return badge
 }

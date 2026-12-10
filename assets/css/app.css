@@ -2440,21 +2440,19 @@ html[data-theme="light"] .crit-toggle-btn--active {
   white-space: nowrap;
 }
 
-/* Marks a comment written by a service account (an org's agent). */
-.crit-author-badge {
+/* "bot" next to a service account's name. Same rule as crit's style.css. */
+.crit-author-badge--bot {
+  padding: 0 5px;
+  font-family: var(--crit-font-mono);
   font-size: 10px;
   font-weight: 600;
-  line-height: 1.4;
-  padding: 0 5px;
-  border-radius: 4px;
-  white-space: nowrap;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.crit-author-badge--bot {
-  color: var(--crit-fg-muted);
-  background: var(--crit-bg-elevated);
+  color: var(--crit-editor-fg-secondary);
+  background: var(--crit-editor-bg-elevated);
   border: 1px solid var(--crit-border);
+  border-radius: var(--crit-r-sm);
+  white-space: nowrap;
 }
 
 /* Outdated comments: line comments whose line the file no longer has. They
