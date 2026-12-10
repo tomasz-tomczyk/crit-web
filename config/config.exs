@@ -21,7 +21,8 @@ config :crit, Oban,
      crontab: [
        {"17 3 * * *", Crit.Notifications.CleanupWorker},
        {"47 3 * * *", Crit.Reviews.InactiveCleanupWorker},
-       {"32 4 * * *", Crit.DeviceCodes.CleanupWorker}
+       {"32 4 * * *", Crit.DeviceCodes.CleanupWorker},
+       {"52 4 * * *", Crit.Webhooks.CleanupWorker}
      ]},
     {Oban.Plugins.Pruner, max_age: 60 * 60 * 24 * 7}
   ]
