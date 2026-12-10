@@ -259,6 +259,50 @@ defmodule CritWeb.ResponsesApiTest do
              )
     end
 
+    test "a re-share after crit fetch keeps the response's comment_ids", ctx do
+      comment = draft(ctx.reviewer, ctx.review, "needs a test")
+
+      {:ok, _} =
+        Reviews.submit_response(Scope.for_user(ctx.reviewer), ctx.review, %{
+          "state" => "changes_requested"
+        })
+
+      list = fn ->
+        anon_conn() |> get(~p"/api/reviews/#{ctx.review.token}/responses") |> json_response(200)
+      end
+
+      assert [%{"comment_ids" => [id]}] = list.()
+      assert id == comment.id
+
+      # The sharer's CLI sends the fetched comment back with its crit-web id.
+      assert ctx.owner
+             |> user_conn()
+             |> put_req_header("content-type", "application/json")
+             |> put(~p"/api/reviews/#{ctx.review.token}", %{
+               delete_token: ctx.review.delete_token,
+               files: @files,
+               comments: [
+                 %{
+                   external_id: "web-1",
+                   web_id: comment.id,
+                   user_id: ctx.reviewer.id,
+                   scope: "review",
+                   body: "needs a test",
+                   resolved: true
+                 }
+               ]
+             })
+             |> json_response(200)
+
+      assert [%{"comment_ids" => [^id]}] = list.()
+
+      [kept] = Reviews.list_comments(ctx.review)
+      assert kept.id == comment.id
+      assert kept.user_id == ctx.reviewer.id
+      assert kept.resolved
+      refute kept.pending
+    end
+
     test "a service account needs comments:read", ctx do
       org = organization_fixture(ctx.owner)
       sa = service_account_fixture(org)
