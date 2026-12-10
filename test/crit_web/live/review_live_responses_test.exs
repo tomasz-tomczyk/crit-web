@@ -101,6 +101,57 @@ defmodule CritWeb.ReviewLiveResponsesTest do
     refute_receive {:comment_deleted, _}, 10
   end
 
+  test "editing and deleting a reply under a draft reaches only the author's page", ctx do
+    ana_view = open(build_conn(), ctx.ana, ctx.review)
+    ben_view = open(build_conn(), ctx.ben, ctx.review)
+    add_comment(ana_view, "draft", "pending")
+    assert_push_event ana_view, "comment_added", %{comment: %{id: parent_id}}
+
+    ana_view
+    |> element("#document-renderer")
+    |> render_hook("add_reply", %{"comment_id" => parent_id, "body" => "note"})
+
+    assert_push_event ana_view, "reply_added", %{reply: %{id: reply_id}}
+    Phoenix.PubSub.subscribe(Crit.PubSub, "review:#{ctx.review.token}")
+
+    ana_view
+    |> element("#document-renderer")
+    |> render_hook("edit_reply", %{"id" => reply_id, "body" => "edited secret"})
+
+    assert_push_event ana_view, "reply_updated", %{id: ^reply_id, body: "edited secret"}
+
+    ana_view |> element("#document-renderer") |> render_hook("delete_reply", %{"id" => reply_id})
+    assert_push_event ana_view, "reply_deleted", %{id: ^reply_id}
+
+    refute_receive {:reply_updated, _}, 100
+    refute_receive {:reply_deleted, _}, 10
+    refute_push_event ben_view, "reply_updated", %{}
+    refute_push_event ben_view, "reply_deleted", %{}
+    refute render(ben_view) =~ "edited secret"
+  end
+
+  test "editing and deleting a reply under a published comment is still broadcast", ctx do
+    ana_view = open(build_conn(), ctx.ana, ctx.review)
+    ben_view = open(build_conn(), ctx.ben, ctx.review)
+    add_comment(ana_view, "public", nil)
+    assert_push_event ana_view, "comment_added", %{comment: %{id: parent_id, pending: false}}
+
+    ana_view
+    |> element("#document-renderer")
+    |> render_hook("add_reply", %{"comment_id" => parent_id, "body" => "note"})
+
+    assert_push_event ana_view, "reply_added", %{reply: %{id: reply_id}}
+
+    ana_view
+    |> element("#document-renderer")
+    |> render_hook("edit_reply", %{"id" => reply_id, "body" => "edited"})
+
+    assert_push_event ben_view, "reply_updated", %{id: ^reply_id, body: "edited"}
+
+    ana_view |> element("#document-renderer") |> render_hook("delete_reply", %{"id" => reply_id})
+    assert_push_event ben_view, "reply_deleted", %{id: ^reply_id}
+  end
+
   test "noop_refresh never sends one reader's drafts to another", ctx do
     ana_view = open(build_conn(), ctx.ana, ctx.review)
     ben_view = open(build_conn(), ctx.ben, ctx.review)

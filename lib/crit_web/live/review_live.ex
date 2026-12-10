@@ -474,7 +474,8 @@ defmodule CritWeb.ReviewLive do
       {:ok, reply} ->
         payload = %{parent_id: reply.parent_id, id: reply.id, body: reply.body}
         socket = push_event(socket, "reply_updated", payload)
-        broadcast_from_review(socket, {:reply_updated, payload})
+        # Like add_reply: a reply under a draft stays with the draft's author.
+        unless reply.parent.pending, do: broadcast_from_review(socket, {:reply_updated, payload})
         {:reply, %{ok: true}, socket}
 
       {:error, :unauthorized} ->
@@ -495,7 +496,10 @@ defmodule CritWeb.ReviewLive do
       {:ok, deleted} ->
         payload = %{parent_id: deleted.parent_id, id: id}
         socket = push_event(socket, "reply_deleted", payload)
-        broadcast_from_review(socket, {:reply_deleted, payload})
+
+        unless deleted.parent.pending,
+          do: broadcast_from_review(socket, {:reply_deleted, payload})
+
         {:reply, %{ok: true}, socket}
 
       {:error, :unauthorized} ->
