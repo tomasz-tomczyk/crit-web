@@ -34,6 +34,13 @@ if System.get_env("SELFHOSTED") in ~w(true 1) do
   config :crit, :selfhosted, true
 end
 
+# Key for encrypting service-account webhook secrets at rest. Unset: derived
+# from SECRET_KEY_BASE. Changing either makes stored secrets unreadable, so
+# admins then rotate them. See Crit.Webhooks.encrypt_secret/1.
+if webhook_key = System.get_env("WEBHOOK_ENCRYPTION_KEY") do
+  config :crit, :webhook_encryption_key, webhook_key
+end
+
 # Behind Fly's proxy, take the visitor's IP from Fly-Client-IP. Hosted only:
 # a self-hosted instance on Fly may sit behind its own SSO proxy, which
 # TrustedProxyAuth recognises by remote_ip. See CritWeb.Plugs.FlyClientIp.

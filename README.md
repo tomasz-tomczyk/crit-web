@@ -83,6 +83,7 @@ export CRIT_SHARE_URL=https://reviews.yourdomain.com
 | `DB_SSL_CA_CERT` | No | - | Path to a CA certificate file. When set alongside `DB_SSL=true`, enables full `verify_peer` verification (requires volume mount in Docker) |
 | `SECRET_KEY_BASE` | Yes | - | Session signing key. Generate with `openssl rand -base64 64` |
 | `SELFHOSTED` | Yes | - | Set to `true` to enable self-hosted mode (dashboard, no marketing pages) |
+| `WEBHOOK_ENCRYPTION_KEY` | No | derived from `SECRET_KEY_BASE` | Key that encrypts service-account webhook secrets at rest. If you change it (or `SECRET_KEY_BASE` while this is unset), rotate each webhook secret in the org's service-account settings |
 | `LOCAL_REGISTRATION_ENABLED` | No | `true` | Set to `false` to close `/users/register` after creating the accounts you trust |
 | `SMTP_HOST` | No† | - | SMTP relay hostname. Required with `SMTP_FROM` when discussion notifications are enabled; when unset, outgoing mail stays in the local Swoosh adapter |
 | `SMTP_PORT` | No | `587` | SMTP port. `465` uses implicit TLS; other ports use STARTTLS |

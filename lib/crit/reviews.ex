@@ -1759,6 +1759,29 @@ defmodule Crit.Reviews do
   end
 
   @doc """
+  Reviews created by one service account in `org_id`, any visibility, most
+  recently active first. Returns `{reviews, total_count}`.
+
+  The caller must have checked that the viewer is an admin of `org_id` and
+  that the service account belongs to it (`Crit.ServiceAccounts.list_reviews/3`).
+  """
+  def list_service_account_reviews_paginated(org_id, service_account_id, opts) do
+    page = Keyword.get(opts, :page, 1)
+    per_page = Keyword.get(opts, :per_page, 15)
+    filter = {:created_by_service_account, org_id, service_account_id}
+
+    reviews =
+      filter
+      |> review_summaries_query()
+      |> order_by([r], desc: r.last_activity_at, desc: r.id)
+      |> limit(^per_page)
+      |> offset(^((page - 1) * per_page))
+      |> Repo.all()
+
+    {reviews, count_reviews(filter)}
+  end
+
+  @doc """
   Cursor-paginated list of reviews for the API, newest first
   (`inserted_at` desc, `id` desc).
 
@@ -1938,6 +1961,15 @@ defmodule Crit.Reviews do
       where:
         r.organization_id == ^org_id and
           (r.visibility in [:organization, :public] or r.service_account_id == ^sa_id)
+    )
+  end
+
+  # Every review one service account created in its org. Pinning the org as
+  # well as the account keeps a stale or foreign account id from reaching
+  # another org's rows.
+  defp apply_review_filter(query, {:created_by_service_account, org_id, sa_id}) do
+    from(r in query,
+      where: r.organization_id == ^org_id and r.service_account_id == ^sa_id
     )
   end
 

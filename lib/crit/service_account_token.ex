@@ -32,11 +32,20 @@ defmodule Crit.ServiceAccountToken do
     |> update_change(:name, &String.trim/1)
     |> validate_required([:name, :token_hash])
     |> validate_length(:name, min: 1, max: 64)
-    |> validate_length(:scopes, min: 1, message: "pick at least one scope")
     |> validate_subset(:scopes, @scopes)
     |> update_change(:scopes, &Enum.uniq/1)
+    |> validate_has_scope()
     |> unique_constraint(:token_hash)
     |> check_constraint(:scopes, name: :service_account_tokens_scopes_check)
+  end
+
+  # `validate_length/3` only checks changes, and `[]` equals the field's
+  # default, so an empty list would never be a change. Check the field.
+  defp validate_has_scope(changeset) do
+    case get_field(changeset, :scopes) do
+      [_ | _] -> changeset
+      _ -> add_error(changeset, :scopes, "pick at least one scope")
+    end
   end
 
   @doc "True when the token is neither revoked nor expired at `now`."
