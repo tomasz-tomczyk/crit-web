@@ -55,8 +55,11 @@ defmodule CritWeb.Components.ReviewTable do
             <div class="min-w-0">
               <% display_path = Reviews.display_filename(review) %>
               <% {dir, file} = split_path(display_path) %>
-              <div class="font-semibold text-sm text-(--crit-fg-primary) leading-tight truncate">
-                <span class="text-(--crit-fg-muted) font-normal">{dir}</span>{file}
+              <div class="flex items-center gap-2 min-w-0">
+                <div class="font-semibold text-sm text-(--crit-fg-primary) leading-tight truncate">
+                  <span class="text-(--crit-fg-muted) font-normal">{dir}</span>{file}
+                </div>
+                <.bot_badge :if={Reviews.summary_by_service_account?(review)} />
               </div>
               <div class="text-xs text-(--crit-fg-muted) mt-0.5 truncate font-mono">
                 {display_path}
@@ -164,9 +167,25 @@ defmodule CritWeb.Components.ReviewTable do
     """
   end
 
+  @doc """
+  A small "bot" pill for a review or comment written by a service account.
+  """
+  def bot_badge(assigns) do
+    ~H"""
+    <span
+      data-role="bot-badge"
+      class="shrink-0 inline-flex items-center px-1.5 rounded border border-(--crit-border) bg-(--crit-bg-elevated) text-xs font-semibold uppercase tracking-wide text-(--crit-fg-muted) leading-normal"
+    >
+      bot
+    </span>
+    """
+  end
+
   defp author_cell(assigns) do
+    author_name = Reviews.summary_author_name(assigns.review)
+
     initials =
-      case assigns.review.author_name do
+      case author_name do
         nil ->
           "?"
 
@@ -179,7 +198,7 @@ defmodule CritWeb.Components.ReviewTable do
           |> String.upcase()
       end
 
-    assigns = assign(assigns, :initials, initials)
+    assigns = assign(assigns, initials: initials, author_name: author_name)
 
     ~H"""
     <div class="flex items-center gap-2">
@@ -196,7 +215,7 @@ defmodule CritWeb.Components.ReviewTable do
       <% end %>
       <div class="min-w-0">
         <div class="text-xs text-(--crit-fg-primary) font-medium truncate leading-tight">
-          {@review.author_name || "Unknown"}
+          {@author_name || "Unknown"}
         </div>
         <div class="text-[11px] text-(--crit-fg-muted) leading-tight">
           {time_ago(@review.last_activity_at)}
