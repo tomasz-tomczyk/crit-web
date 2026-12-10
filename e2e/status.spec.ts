@@ -37,6 +37,8 @@ test.describe("status endpoint", () => {
       author: "Sam",
       author_type: "user",
       is_review_owner: false,
+      // A review without an org: only its owner counts.
+      author_is_org_member: false,
     });
     expect(status.responses_in_round.map((r: any) => [r.author, r.state])).toEqual([
       ["Sam", "commented"],
@@ -46,7 +48,35 @@ test.describe("status endpoint", () => {
     // The creator's own (commented) response is flagged, so a waiting CLI can skip it.
     await seedResponse(request, review.token, { userId: owner.user_id, state: "commented" });
     const withOwner = await (await request.get(url)).json();
-    expect(withOwner.latest_response).toMatchObject({ author: "Owner", is_review_owner: true });
+    expect(withOwner.latest_response).toMatchObject({
+      author: "Owner",
+      is_review_owner: true,
+      author_is_org_member: true,
+    });
+  });
+
+  test("author_is_org_member tells the org's verdicts from an outsider's", async ({ request }) => {
+    const admin = await seedUser(request, "Org Admin");
+    const org = await seedOrg(request, admin.user_id);
+    const member = await seedUser(request, "Mia Member");
+    await seedOrgMember(request, org.slug, member.user_id);
+    const outsider = await seedUser(request, "Otto Outsider");
+    const sa = await seedServiceAccount(request, org.slug);
+    // Public, so the outsider can read and respond.
+    const review = await createReviewAs(request, sa.token, { files: FILES, visibility: "public" });
+
+    await seedResponse(request, review.token, { userId: member.user_id, state: "approved" });
+    await seedResponse(request, review.token, { userId: outsider.user_id, state: "changes_requested" });
+    await seedResponse(request, review.token, { serviceAccountId: sa.service_account_id, state: "commented" });
+
+    const status = await (await request.get(`${BASE_URL}/api/reviews/${review.token}/status`)).json();
+    expect(status.responses_in_round.map((r: any) => [r.author, r.author_is_org_member])).toEqual([
+      ["Mia Member", true],
+      ["Otto Outsider", false],
+      [`${sa.name}[bot]`, true],
+    ]);
+    const responses = await (await request.get(`${BASE_URL}/api/reviews/${review.token}/responses`)).json();
+    expect(responses.map((r: any) => r.author_is_org_member)).toEqual([true, false, true]);
   });
 
   test("sends an ETag and answers 304 until something changes", async ({ request }) => {

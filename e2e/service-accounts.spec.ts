@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext } from "@playwright/test";
+import { request as httpRequest } from "node:http";
 import {
   BASE_URL,
   ALL_SA_SCOPES,
@@ -227,6 +228,34 @@ test.describe("service accounts", () => {
         expect(res.status(), `${label} token → ${url}`).toBe(401);
       }
     }
+  });
+
+  test("the Authorization header: any case of Bearer works; two headers or a bad crit_sa_ under any scheme get 401", async ({
+    request,
+  }) => {
+    const { org } = await adminWithOrg(request);
+    const sa = await seedServiceAccount(request, org.slug);
+    const whoami = `${BASE_URL}/api/auth/whoami`;
+
+    expect((await request.get(whoami, { headers: { Authorization: `bearer ${sa.token}` } })).status()).toBe(200);
+    expect((await request.get(whoami, { headers: { Authorization: `BEARER ${sa.token}` } })).status()).toBe(200);
+
+    // A bad service token under another scheme is still a service token.
+    const docAnon = await createReviewAs(request, (await seedUser(request, "Owner")).token, { files: FILES });
+    const doc = `${BASE_URL}/api/reviews/${docAnon.token}/document`;
+    expect((await request.get(doc, { headers: { Authorization: "Token crit_sa_bogus" } })).status()).toBe(401);
+    expect((await request.get(doc, { headers: { Authorization: "crit_sa_bogus" } })).status()).toBe(401);
+
+    // Two Authorization headers (Playwright merges duplicates, so use node:http).
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = httpRequest(doc, { headers: { authorization: [`Bearer ${sa.token}`, `Bearer ${sa.token}`] } }, (res) => {
+        res.resume();
+        resolve(res.statusCode!);
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    expect(status).toBe(401);
   });
 
   test("a token that never expires works and says so on the admin page", async ({ page, request }) => {
