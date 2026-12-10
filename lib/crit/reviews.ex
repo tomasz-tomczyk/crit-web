@@ -1090,65 +1090,249 @@ defmodule Crit.Reviews do
     end
   end
 
-  # Re-share path. We capture existing comments by external_id BEFORE deleting,
-  # so we can preserve their server-verified `user_id` on roundtrip. Without
-  # this carry-forward, every re-share would strip attribution from comments
-  # authored by other users.
+  # Re-share path with an explicit `comments` list.
+  #
+  # A payload comment that names a stored comment updates that row in place,
+  # so it keeps its id, its author, its response link and its draft flag.
+  # Stored comments that no payload entry names are deleted, and payload
+  # entries that name nothing are inserted. A payload entry names a stored
+  # comment by, in order:
+  #
+  #   1. `web_id`: the crit-web comment id. `crit fetch` keeps it for
+  #      comments pulled from the web. Only ids of this review's comments
+  #      count; an id from another review names nothing.
+  #   2. `external_id`: the CLI's own id, stored when the CLI shared it.
+  #
+  # Each stored comment is named at most once (the first entry wins). A reply
+  # matches the same way, but only among the stored replies of the comment
+  # its parent named. See `update_matched_comment/3` for what a match may
+  # change.
   defp replace_comments(review, new_comments, %Scope{} = actor, new_files) do
     files_by_path = Map.new(new_files, fn file -> {file["path"], file["content"] || ""} end)
 
-    existing_by_external_id =
-      from(c in Comment,
-        where: c.review_id == ^review.id and not is_nil(c.external_id) and is_nil(c.parent_id)
-      )
-      |> Repo.all()
-      |> Map.new(fn c -> {c.external_id, c} end)
-
-    # Same carry-forward for replies. Reply external_ids are the local CLI
-    # reply IDs; assumed unique within a review (CLI stamps `rp_<random>` per
-    # reply).
-    existing_replies_by_external_id =
-      from(c in Comment,
-        where: c.review_id == ^review.id and not is_nil(c.external_id) and not is_nil(c.parent_id)
-      )
-      |> Repo.all()
-      |> Map.new(fn c -> {c.external_id, c} end)
+    stored = Repo.all(from c in Comment, where: c.review_id == ^review.id)
 
     # A service account may only change what it wrote (comments and
     # replies). Everything else on the review is kept as it is, whatever
     # the payload says about it.
     foreign = foreign_comments(review, actor)
+    index = match_index(Enum.reject(stored, &Map.has_key?(foreign, &1.id)))
+
+    {plan, _named} =
+      Enum.map_reduce(new_comments, MapSet.new(), &plan_comment(&1, &2, foreign, index))
 
     Repo.delete_all(
       from c in Comment,
-        where: c.review_id == ^review.id,
+        where: c.review_id == ^review.id and c.id not in ^matched_ids(plan),
         where: ^replaceable_filter(actor)
     )
 
-    Enum.reduce_while(new_comments, :ok, fn attrs, :ok ->
-      case foreign_match(foreign, attrs) do
-        %Comment{parent_id: nil} = kept ->
-          # Kept as is; only the service account's own replies under it
-          # come from the payload.
-          replies = Enum.reject(attrs["replies"] || [], &foreign_match(foreign, &1))
+    # Reply external_ids are the local CLI reply IDs; assumed unique within a
+    # review (CLI stamps `rp_<random>` per reply). A reply that is inserted
+    # anew still keeps the author of the stored reply with its external_id.
+    ctx = %{
+      review: review,
+      actor: actor,
+      files_by_path: files_by_path,
+      replies_by_external_id:
+        for(c <- stored, c.parent_id, c.external_id, into: %{}, do: {c.external_id, c})
+    }
 
-          case insert_replies(kept, replies, actor, existing_replies_by_external_id) do
-            :ok -> {:cont, :ok}
-            {:error, _} = error -> {:halt, error}
-          end
-
-        _ ->
-          insert_payload_comment(
-            review,
-            attrs,
-            actor,
-            files_by_path,
-            existing_by_external_id,
-            existing_replies_by_external_id
-          )
+    Enum.reduce_while(plan, :ok, fn step, :ok ->
+      case apply_comment_step(step, ctx) do
+        :ok -> {:cont, :ok}
+        {:error, _} = error -> {:halt, error}
       end
     end)
   end
+
+  # The stored comments a payload entry may name: top-level ones by id and by
+  # external_id, and replies grouped under their parent.
+  defp match_index(comments) do
+    {top, replies} = Enum.split_with(comments, &is_nil(&1.parent_id))
+
+    %{
+      top: candidates(top),
+      replies_by_parent:
+        replies |> Enum.group_by(& &1.parent_id) |> Map.new(fn {k, v} -> {k, candidates(v)} end)
+    }
+  end
+
+  defp candidates(comments) do
+    %{
+      by_id: Map.new(comments, &{&1.id, &1}),
+      by_external_id: for(c <- comments, c.external_id, into: %{}, do: {c.external_id, c})
+    }
+  end
+
+  defp plan_comment(attrs, named, foreign, index) do
+    replies = attrs["replies"] || []
+
+    case foreign_match(foreign, attrs) do
+      %Comment{parent_id: nil} = kept ->
+        # Kept as is; only the service account's own replies under it come
+        # from the payload.
+        replies = Enum.reject(replies, &foreign_match(foreign, &1))
+        {reply_steps, named} = plan_replies(replies, kept, named, index)
+        {{:kept, kept, reply_steps}, named}
+
+      _ ->
+        case match_stored(attrs, index.top, named) do
+          nil ->
+            {reply_steps, named} = plan_replies(replies, nil, named, index)
+            {{:insert, attrs, reply_steps}, named}
+
+          stored ->
+            {reply_steps, named} =
+              plan_replies(replies, stored, MapSet.put(named, stored.id), index)
+
+            {{:update, stored, attrs, reply_steps}, named}
+        end
+    end
+  end
+
+  defp plan_replies(replies, parent, named, index) do
+    candidates =
+      (parent && Map.get(index.replies_by_parent, parent.id)) ||
+        %{by_id: %{}, by_external_id: %{}}
+
+    Enum.map_reduce(replies, named, fn attrs, named ->
+      case match_stored(attrs, candidates, named) do
+        nil -> {{:insert, attrs}, named}
+        stored -> {{:update, stored, attrs}, MapSet.put(named, stored.id)}
+      end
+    end)
+  end
+
+  defp match_stored(attrs, candidates, named) when is_map(attrs) do
+    [{attrs["web_id"], candidates.by_id}, {attrs["external_id"], candidates.by_external_id}]
+    |> Enum.find_value(fn
+      {key, by_key} when is_binary(key) ->
+        case Map.get(by_key, key) do
+          %Comment{id: id} = stored -> if MapSet.member?(named, id), do: nil, else: stored
+          nil -> nil
+        end
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp match_stored(_attrs, _candidates, _named), do: nil
+
+  defp matched_ids(plan) do
+    Enum.flat_map(plan, fn
+      {:update, stored, _attrs, replies} -> [stored.id | reply_ids(replies)]
+      {:kept, _kept, replies} -> reply_ids(replies)
+      {:insert, _attrs, _replies} -> []
+    end)
+  end
+
+  defp reply_ids(steps), do: for({:update, stored, _attrs} <- steps, do: stored.id)
+
+  defp apply_comment_step({:kept, kept, replies}, ctx), do: apply_reply_steps(kept, replies, ctx)
+
+  defp apply_comment_step({:update, stored, attrs, replies}, ctx) do
+    with {:ok, comment} <- update_matched_comment(stored, attrs, ctx) do
+      apply_reply_steps(comment, replies, ctx)
+    end
+  end
+
+  defp apply_comment_step({:insert, attrs, replies}, ctx) do
+    with {:ok, comment} <- insert_payload_comment(ctx.review, attrs, ctx.actor, ctx.files_by_path) do
+      apply_reply_steps(comment, replies, ctx)
+    end
+  end
+
+  defp apply_reply_steps(parent, steps, ctx) do
+    Enum.reduce_while(steps, :ok, fn step, :ok ->
+      result =
+        case step do
+          {:update, stored, attrs} -> update_matched_reply(stored, attrs, ctx.actor)
+          {:insert, attrs} -> insert_reply(parent, attrs, ctx.actor, ctx.replies_by_external_id)
+        end
+
+      case result do
+        {:ok, _} -> {:cont, :ok}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  # A matched comment never takes author fields from the payload: user_id,
+  # service_account_id, author_identity and the display name stay, and so do
+  # `response_id` and `pending`. Its place in the file (lines, anchor, quote)
+  # and `resolved` come from the payload, since the CLI moves comments onto
+  # new text and resolves them. The body comes from the payload only when the
+  # caller wrote the comment; someone else's words stay as they wrote them.
+  defp update_matched_comment(%Comment{} = stored, attrs, ctx) do
+    scope = attrs["scope"] || infer_scope(attrs)
+    anchor = replacement_anchor(attrs, stored, scope, ctx.files_by_path)
+
+    params = %{
+      "start_line" => attrs["start_line"],
+      "end_line" => attrs["end_line"],
+      "file_path" => attrs["file"],
+      "quote" => attrs["quote"],
+      "quote_offset" => attrs["quote_offset"],
+      "anchor" => anchor,
+      "drifted" => replacement_drifted(attrs, stored, scope, anchor, ctx.files_by_path),
+      "resolved" => attrs["resolved"] || false,
+      "resolved_round" => attrs["resolved_round"],
+      "scope" => scope,
+      "dom_anchor" => attrs["dom_anchor"] || stored.dom_anchor
+    }
+
+    params =
+      if own_comment?(stored, ctx.actor) do
+        Map.merge(params, %{
+          "body" => attrs["body"],
+          "review_round" => attrs["review_round"] || 1,
+          "external_id" => attrs["external_id"] || stored.external_id
+        })
+      else
+        params
+      end
+
+    stored
+    |> Comment.create_changeset(params)
+    |> Repo.update()
+  end
+
+  # A matched reply keeps its author; the caller's own reply takes the
+  # payload body.
+  defp update_matched_reply(%Comment{} = stored, attrs, actor) do
+    if own_comment?(stored, actor) do
+      stored
+      |> Comment.body_changeset(attrs)
+      |> Ecto.Changeset.put_change(:external_id, attrs["external_id"] || stored.external_id)
+      |> Repo.update()
+    else
+      {:ok, stored}
+    end
+  end
+
+  # Whether `actor` wrote the stored comment. A service account wrote only
+  # what carries its id. A user wrote what carries their user id. A comment
+  # without a verified author counts as the caller's when the CLI imported it
+  # (the "imported" sentinel: the sharer's own comments, shared anonymously)
+  # or when the caller is the same anonymous visitor.
+  defp own_comment?(%Comment{} = comment, %Scope{service_account: %ServiceAccount{id: sa_id}}),
+    do: comment.service_account_id == sa_id
+
+  defp own_comment?(%Comment{service_account_id: sa_id}, _actor) when not is_nil(sa_id),
+    do: false
+
+  defp own_comment?(%Comment{user_id: uid}, %Scope{} = actor) when not is_nil(uid),
+    do: uid == Scope.user_id(actor)
+
+  defp own_comment?(%Comment{author_identity: "imported"}, _actor), do: true
+
+  defp own_comment?(%Comment{author_identity: identity}, %Scope{identity: identity})
+       when is_binary(identity),
+       do: true
+
+  defp own_comment?(%Comment{}, _actor), do: false
 
   # Comments (and replies) on `review` that `actor` may not change through a
   # share payload: for a service account, everything it didn't write. People
@@ -1179,12 +1363,14 @@ defmodule Crit.Reviews do
 
   defp kept_filter(%Scope{}), do: dynamic(false)
 
-  # A payload entry names a stored comment by its `external_id`, or by the
-  # web id that `crit fetch` writes back as the `external_id`.
+  # A payload entry names a stored comment by its `web_id` (the crit-web id
+  # that `crit fetch` keeps), its `external_id`, or an `id` equal to the
+  # crit-web id. `foreign` holds only this review's comments, so an id from
+  # another review names nothing.
   defp foreign_match(foreign, _attrs) when map_size(foreign) == 0, do: nil
 
   defp foreign_match(foreign, attrs) when is_map(attrs) do
-    Enum.find_value([attrs["external_id"], attrs["id"]], fn
+    Enum.find_value([attrs["web_id"], attrs["external_id"], attrs["id"]], fn
       key when is_binary(key) -> Map.get(foreign, key)
       _ -> nil
     end)
@@ -1192,22 +1378,12 @@ defmodule Crit.Reviews do
 
   defp foreign_match(_foreign, _attrs), do: nil
 
-  defp insert_payload_comment(
-         review,
-         attrs,
-         actor,
-         files_by_path,
-         existing_by_external_id,
-         existing_replies_by_external_id
-       ) do
+  # A payload comment that names no stored comment: a new row, attributed
+  # from the bearer token alone.
+  defp insert_payload_comment(review, attrs, actor, files_by_path) do
     scope = attrs["scope"] || infer_scope(attrs)
-    replies_attrs = attrs["replies"] || []
-    external_id = attrs["external_id"]
-
-    existing = external_id && Map.get(existing_by_external_id, external_id)
-    author = resolve_attribution(existing, attrs, actor)
-
-    anchor = replacement_anchor(attrs, existing, scope, files_by_path)
+    author = resolve_attribution(nil, attrs, actor)
+    anchor = replacement_anchor(attrs, nil, scope, files_by_path)
 
     %Comment{}
     |> Comment.create_changeset(%{
@@ -1218,47 +1394,32 @@ defmodule Crit.Reviews do
       "quote" => attrs["quote"],
       "quote_offset" => attrs["quote_offset"],
       "anchor" => anchor,
-      "drifted" => replacement_drifted(attrs, existing, scope, anchor, files_by_path),
+      "drifted" => replacement_drifted(attrs, nil, scope, anchor, files_by_path),
       "review_round" => attrs["review_round"] || 1,
       "resolved" => attrs["resolved"] || false,
       "resolved_round" => attrs["resolved_round"],
       "scope" => scope,
-      "external_id" => external_id,
-      "dom_anchor" => attrs["dom_anchor"] || (existing && existing.dom_anchor)
+      "external_id" => attrs["external_id"],
+      "dom_anchor" => attrs["dom_anchor"]
     })
     |> Ecto.Changeset.put_change(:review_id, review.id)
     |> put_author(author)
     |> Repo.insert()
-    |> case do
-      {:ok, comment} ->
-        case insert_replies(
-               comment,
-               replies_attrs,
-               actor,
-               existing_replies_by_external_id
-             ) do
-          :ok -> {:cont, :ok}
-          {:error, _} = error -> {:halt, error}
-        end
-
-      {:error, changeset} ->
-        {:halt, {:error, changeset}}
-    end
   end
 
   # Decide the author of a comment arriving via the share API: a map of
   # user_id, service_account_id, author_identity and author_display_name.
   #
-  # An existing row matched by external_id wins outright when it has a
-  # verified author (a user or a service account): the current sharer cannot
-  # rewrite attribution on a comment written by someone else. That's how
-  # foreign comments roundtrip safely through `crit fetch`/re-share, and how a
-  # service account's comments keep their badge across re-shares.
+  # A comment matched on re-share is updated in place and never reaches this
+  # function (see `replace_comments/4`). `existing` is set only for a reply
+  # that is inserted anew while a stored reply has its external_id (its old
+  # parent was not matched). That stored row's author wins outright: the
+  # current sharer cannot take over a comment someone else wrote, and an
+  # unverified row (anonymous or imported) keeps what it had.
   #
   # A service-account sharer owns every new comment in its payload. Its name
   # is always "<name>[bot]" from the service account record; the payload's
-  # author name and user_id are ignored, so a bot can't pose as a person. An
-  # existing unverified row (anonymous or imported) keeps what it had.
+  # author name and user_id are ignored, so a bot can't pose as a person.
   #
   # Otherwise, the only attribution the server trusts is the bearer token.
   # The payload's per-comment user_id is treated as intent only:
@@ -1267,8 +1428,7 @@ defmodule Crit.Reviews do
   #     without retroactively claiming them.
   #   * matches the bearer user's id → write the verified id.
   #   * any other value → treated as a spoof attempt; we have no row to
-  #     roundtrip-match against (the first clause would have caught it),
-  #     so we drop to NULL.
+  #     roundtrip-match against, so we drop to NULL.
   #
   # Anonymous requests always end up with NULL user_id and the legacy
   # "imported" sentinel in author_identity (kept as a back-compat contract
@@ -1281,12 +1441,8 @@ defmodule Crit.Reviews do
        when not is_nil(sa_id),
        do: author(service_account_id: sa_id, display_name: existing.author_display_name)
 
-  defp resolve_attribution(
-         %Comment{} = existing,
-         _attrs,
-         %Scope{service_account: %ServiceAccount{}}
-       ),
-       do: author(identity: existing.author_identity, display_name: existing.author_display_name)
+  defp resolve_attribution(%Comment{} = existing, _attrs, _actor),
+    do: author(identity: existing.author_identity, display_name: existing.author_display_name)
 
   defp resolve_attribution(
          nil,
@@ -1405,30 +1561,26 @@ defmodule Crit.Reviews do
     end
   end
 
-  defp insert_replies(comment, replies_attrs, actor),
-    do: insert_replies(comment, replies_attrs, actor, %{})
-
-  defp insert_replies(_comment, [], _actor, _existing_by_external_id), do: :ok
-
-  defp insert_replies(comment, replies_attrs, %Scope{} = actor, existing_by_external_id) do
+  defp insert_replies(comment, replies_attrs, %Scope{} = actor) do
     Enum.reduce_while(replies_attrs, :ok, fn attrs, :ok ->
-      external_id = attrs["external_id"]
-      existing = external_id && Map.get(existing_by_external_id, external_id)
-
-      author = resolve_attribution(existing, attrs, actor)
-
-      %Comment{}
-      |> Comment.reply_changeset(attrs)
-      |> Ecto.Changeset.put_change(:parent_id, comment.id)
-      |> Ecto.Changeset.put_change(:review_id, comment.review_id)
-      |> put_author(author)
-      |> Ecto.Changeset.put_change(:external_id, external_id)
-      |> Repo.insert()
-      |> case do
+      case insert_reply(comment, attrs, actor, %{}) do
         {:ok, _} -> {:cont, :ok}
         {:error, changeset} -> {:halt, {:error, changeset}}
       end
     end)
+  end
+
+  defp insert_reply(comment, attrs, %Scope{} = actor, existing_by_external_id) do
+    external_id = attrs["external_id"]
+    existing = external_id && Map.get(existing_by_external_id, external_id)
+
+    %Comment{}
+    |> Comment.reply_changeset(attrs)
+    |> Ecto.Changeset.put_change(:parent_id, comment.id)
+    |> Ecto.Changeset.put_change(:review_id, comment.review_id)
+    |> put_author(resolve_attribution(existing, attrs, actor))
+    |> Ecto.Changeset.put_change(:external_id, external_id)
+    |> Repo.insert()
   end
 
   def create_round_snapshot(review_id, round_number, file_path, content) do

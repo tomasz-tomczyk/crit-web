@@ -1073,6 +1073,56 @@ defmodule CritWeb.ApiControllerTest do
 
       assert conn.status == 404
     end
+
+    test "re-share after crit fetch keeps a web comment by web_id", %{conn: conn} do
+      {:ok, sharer} =
+        Crit.Accounts.find_or_create_from_oauth("github", %{
+          "sub" => "reshare-#{System.unique_integer([:positive])}",
+          "email" => "reshare-#{System.unique_integer([:positive])}@example.com",
+          "name" => "Sharer"
+        })
+
+      {:ok, {plaintext, _}} = Crit.Accounts.create_token(sharer, "test")
+      reviewer = Crit.AccountsFixtures.oauth_user_fixture(%{name: "Reviewer"})
+      files = [%{"path" => "plan.md", "content" => "# v1\n\nline"}]
+      {:ok, review} = Reviews.create_review(Scope.for_user(sharer), files, 1, [], [])
+
+      {:ok, web} =
+        Reviews.create_comment(Scope.for_user(reviewer), review, %{
+          "start_line" => 3,
+          "end_line" => 3,
+          "body" => "reviewer note",
+          "scope" => "line"
+        })
+
+      conn =
+        conn
+        |> unique_ip()
+        |> put_req_header("authorization", "Bearer " <> plaintext)
+        |> put_req_header("content-type", "application/json")
+        |> put("/api/reviews/#{review.token}", %{
+          delete_token: review.delete_token,
+          files: files,
+          comments: [
+            %{
+              external_id: "web-1",
+              web_id: web.id,
+              user_id: reviewer.id,
+              file: "plan.md",
+              start_line: 3,
+              end_line: 3,
+              body: "reviewer note",
+              resolved: true
+            }
+          ]
+        })
+
+      assert json_response(conn, 200)
+      assert [kept] = Reviews.list_comments(review)
+      assert kept.id == web.id
+      assert kept.user_id == reviewer.id
+      assert kept.resolved
+    end
   end
 
   describe "comment_policy via API" do

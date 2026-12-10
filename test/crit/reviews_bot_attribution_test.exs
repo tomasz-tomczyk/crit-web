@@ -231,8 +231,8 @@ defmodule Crit.ReviewsBotAttributionTest do
 
       [guest] = comments(review)
 
-      # The guest comment's external id is its own id (what `crit fetch`
-      # writes back); give it one so the payload can match it.
+      # Give the guest comment an external id so the payload can name it
+      # that way too (a fetched comment is named by `web_id`).
       guest
       |> Ecto.Changeset.change(external_id: "g1")
       |> Crit.Repo.update!()
@@ -267,8 +267,8 @@ defmodule Crit.ReviewsBotAttributionTest do
           "scope" => "line"
         })
 
-      # What the agent sends back after `crit fetch`: the web comment carries
-      # its web id as external_id, rewritten and resolved, plus a reply.
+      # A payload naming the person's comment by its crit-web id, rewritten
+      # and resolved, plus a reply.
       fetched_human =
         line_comment(%{
           "external_id" => human.id,
