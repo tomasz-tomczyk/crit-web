@@ -355,6 +355,65 @@ defmodule CritWeb.Org.ServiceAccountsLiveTest do
 
       assert has_element?(view, "#webhook-deliveries-empty")
     end
+
+    test "a URL that resolves to a private address is refused on save", %{conn: conn, org: org} do
+      sa = service_account_fixture(org)
+      host = "internal-#{System.unique_integer([:positive])}.example.com"
+      Crit.Webhooks.Resolver.Stub.put(host, [["10.1.2.3"]])
+      {:ok, view, _html} = live(conn, show_path(org, sa))
+
+      html =
+        view
+        |> form("#webhook-form", webhook: %{webhook_url: "https://#{host}/hook"})
+        |> render_submit()
+
+      assert html =~ "resolves to a private or reserved address"
+      assert Repo.get!(ServiceAccount, sa.id).webhook_url == nil
+    end
+
+    test "Send test event queues a ping and shows it in the log", %{conn: conn, org: org} do
+      sa = service_account_fixture(org)
+
+      {:ok, sa, _} =
+        ServiceAccounts.update_webhook(org_admin_scope(org), sa, %{
+          "webhook_url" => "https://hooks.example.com"
+        })
+
+      {:ok, view, _html} = live(conn, show_path(org, sa))
+      view |> element("#send-test-event") |> render_click()
+
+      assert [delivery] = Repo.all(WebhookDelivery)
+      assert delivery.event == "ping"
+      assert has_element?(view, "#delivery-#{delivery.id} [data-status=pending]")
+      assert has_element?(view, "#flash-info", "Test event queued")
+    end
+
+    test "there is no Send test event button without a URL", %{conn: conn, org: org} do
+      sa = service_account_fixture(org)
+      {:ok, view, _html} = live(conn, show_path(org, sa))
+      refute has_element?(view, "#send-test-event")
+    end
+
+    test "Redeliver requeues a finished delivery", %{conn: conn, org: org} do
+      sa = service_account_fixture(org)
+
+      {:ok, sa, _} =
+        ServiceAccounts.update_webhook(org_admin_scope(org), sa, %{
+          "webhook_url" => "https://hooks.example.com"
+        })
+
+      failed = insert_delivery(sa, %{status: :failed, attempts: 8, last_status_code: 500})
+      pending = insert_delivery(sa, %{status: :pending})
+
+      {:ok, view, _html} = live(conn, show_path(org, sa))
+      refute has_element?(view, "#redeliver-#{pending.id}")
+
+      view |> element("#redeliver-#{failed.id}") |> render_click()
+
+      assert Repo.get!(WebhookDelivery, failed.id).status == :pending
+      assert has_element?(view, "#delivery-#{failed.id} [data-status=pending]")
+      assert has_element?(view, "#flash-info", "Delivery queued again")
+    end
   end
 
   describe "reviews" do
