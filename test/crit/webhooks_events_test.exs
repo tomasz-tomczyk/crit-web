@@ -170,9 +170,42 @@ defmodule Crit.WebhooksEventsTest do
                  "state" => "changes_requested",
                  "author" => "Owner",
                  "author_type" => "user",
+                 "author_is_org_member" => true,
                  "comments_url" => "#{base}/api/reviews/#{token}/comments"
                }
              }
+    end
+
+    test "response.author_is_org_member follows the status API rule", ctx do
+      outsider = oauth_user_fixture(%{name: "Outsider"})
+      member = oauth_user_fixture(%{name: "Member"})
+      membership_fixture(ctx.org, member)
+      other_sa = service_account_fixture(ctx.org)
+      foreign_sa = service_account_fixture(organization_fixture(outsider))
+
+      expected =
+        for {scope, want} <- [
+              {ctx.reviewer, true},
+              {Scope.for_user(member), true},
+              {Scope.for_user(outsider), false},
+              {service_account_scope(other_sa), true},
+              {service_account_scope(foreign_sa), false}
+            ],
+            into: %{} do
+          {:ok, r} = Reviews.submit_response(scope, ctx.review, %{"state" => "approved"})
+          {r.id, want}
+        end
+
+      sent =
+        Map.new(deliveries(ctx.sa), fn d ->
+          {d.payload["response"]["id"], d.payload["response"]["author_is_org_member"]}
+        end)
+
+      assert sent == expected
+
+      # Same answer as the status API.
+      status = Reviews.review_status(Reviews.get_by_token(ctx.review.token))
+      for e <- status.responses_in_round, do: assert(sent[e.id] == e.author_is_org_member)
     end
 
     test "ping has the event, delivery id, time and account name", ctx do

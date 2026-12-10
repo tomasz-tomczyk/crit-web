@@ -221,6 +221,8 @@ defmodule Crit.Webhooks do
         "state" => serialized.state,
         "author" => serialized.author,
         "author_type" => serialized.author_type,
+        # Same rule as the status API (`Reviews.author_is_org_member?/2`).
+        "author_is_org_member" => Crit.Reviews.author_is_org_member?(review, response),
         "comments_url" => review_url(review.token, "/comments")
       }
     }
