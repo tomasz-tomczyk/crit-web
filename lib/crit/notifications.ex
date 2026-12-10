@@ -15,12 +15,28 @@ defmodule Crit.Notifications do
   Best-effort: a failure is logged and reported to Sentry, never returned, so
   notification problems cannot undo or fail a comment write.
   """
-  def record_activity(%Scope{} = scope, %Review{} = review, %Comment{} = comment) do
+  def record_activity(%Scope{} = scope, %Review{} = review, %Comment{} = comment),
+    do: record_activities(scope, review, [comment])
+
+  @doc """
+  Records several comments at once, in one transaction: the comments a
+  response published. They join each recipient's pending batch for the
+  review, so a submitted response becomes one digest, not one per comment.
+  Same best-effort rules as `record_activity/3`.
+  """
+  def record_activities(%Scope{}, %Review{}, []), do: :ok
+
+  def record_activities(%Scope{} = scope, %Review{} = review, comments) when is_list(comments) do
+    ids = Enum.map(comments, & &1.id)
+
     Repo.transaction(fn ->
-      case queue_items(scope, review, comment) do
-        {:ok, batches} -> batches
-        {:error, reason} -> Repo.rollback(reason)
-      end
+      Enum.reduce_while(comments, [], fn comment, acc ->
+        case queue_items(scope, review, comment) do
+          {:ok, batches} -> {:cont, batches ++ acc}
+          # Rolls back the whole transaction (throws out of the reduce).
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
     end)
     |> case do
       {:ok, _batches} ->
@@ -28,22 +44,24 @@ defmodule Crit.Notifications do
 
       {:error, reason} ->
         Logger.error(
-          "Failed to record discussion notifications for comment #{comment.id}: #{inspect(reason)}"
+          "Failed to record discussion notifications for comments #{inspect(ids)}: #{inspect(reason)}"
         )
 
         Sentry.capture_message("Failed to record discussion notifications",
-          extra: %{comment_id: comment.id, reason: inspect(reason)}
+          extra: %{comment_ids: ids, reason: inspect(reason)}
         )
 
         :ok
     end
   rescue
     e ->
+      ids = Enum.map(comments, & &1.id)
+
       Logger.error(
-        "Failed to record discussion notifications for comment #{comment.id}: #{Exception.message(e)}"
+        "Failed to record discussion notifications for comments #{inspect(ids)}: #{Exception.message(e)}"
       )
 
-      Sentry.capture_exception(e, stacktrace: __STACKTRACE__, extra: %{comment_id: comment.id})
+      Sentry.capture_exception(e, stacktrace: __STACKTRACE__, extra: %{comment_ids: ids})
       :ok
   end
 

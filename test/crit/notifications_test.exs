@@ -46,6 +46,50 @@ defmodule Crit.NotificationsTest do
     assert seconds_until_delivery in 590..600
   end
 
+  test "a draft comment sends no notification" do
+    owner = user_fixture(%{name: "Owner"})
+    actor = user_fixture(%{name: "Actor"})
+    review = review_fixture(%{user_id: owner.id})
+
+    assert {:ok, _draft} =
+             Reviews.create_comment(Scope.for_user(actor), review, valid_comment_attrs(),
+               pending: true
+             )
+
+    assert Repo.aggregate(NotificationBatch, :count) == 0
+    assert Repo.aggregate(NotificationItem, :count) == 0
+    refute_enqueued(worker: DeliverBatchWorker)
+  end
+
+  test "submitting a response sends one digest holding all its comments" do
+    owner = user_fixture(%{name: "Owner"})
+    actor = user_fixture(%{name: "Actor"})
+    review = review_fixture(%{user_id: owner.id})
+    scope = Scope.for_user(actor)
+
+    drafts =
+      for body <- ["one", "two", "three"] do
+        {:ok, draft} =
+          Reviews.create_comment(scope, review, valid_comment_attrs(%{"body" => body}),
+            pending: true
+          )
+
+        draft
+      end
+
+    assert {:ok, _response} = Reviews.submit_response(scope, review, %{"state" => "approved"})
+
+    assert [%NotificationBatch{recipient_user_id: recipient_id} = batch] =
+             Repo.all(NotificationBatch)
+
+    assert recipient_id == owner.id
+
+    assert Enum.sort(Enum.map(Repo.all(NotificationItem), & &1.comment_id)) ==
+             Enum.sort(Enum.map(drafts, & &1.id))
+
+    assert [_job] = all_enqueued(worker: DeliverBatchWorker, args: %{batch_id: batch.id})
+  end
+
   test "owner activity does not notify the owner" do
     owner = user_fixture(%{name: "Owner"})
     review = review_fixture(%{user_id: owner.id})
