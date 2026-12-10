@@ -148,12 +148,17 @@ defmodule Crit.ReviewsReshareTest do
       assert kept.body == "guest note"
     end
 
-    test "keeps the pending flag of the stored row",
-         %{scope: scope, review: review, web: web} do
+    test "never names a draft: it stays as it is and the entry is a new comment",
+         %{scope: scope, review: review, web: web, reviewer: reviewer} do
       web |> Ecto.Changeset.change(pending: true) |> Repo.update!()
 
-      comments = reshare(scope, review, [own(), fetched(web)])
-      assert Enum.find(comments, &(&1.id == web.id)).pending
+      comments = reshare(scope, review, [own(), fetched(web, %{"body" => "copy"})])
+
+      refute Enum.any?(comments, &(&1.id == web.id))
+      draft = Repo.get!(Comment, web.id)
+      assert draft.pending
+      assert draft.body == "reviewer note"
+      assert draft.user_id == reviewer.id
     end
 
     test "the sharer's own web comment takes the payload body",
