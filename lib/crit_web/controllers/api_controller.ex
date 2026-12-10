@@ -6,7 +6,20 @@ defmodule CritWeb.ApiController do
   alias Crit.Output
   alias Crit.Settings
 
-  # 30 write requests per minute per IP
+  # Scopes a service-account token needs per action. Users and anonymous
+  # callers are not affected. Actions left out are refused to service
+  # accounts (the test-only seed actions, `share_policy`, which runs outside
+  # ApiAuth, and `options`, which LocalhostCors answers first).
+  plug CritWeb.Plugs.RequireTokenScope,
+    create: ["reviews:write"],
+    update: ["reviews:write"],
+    delete_review: ["reviews:delete"],
+    document: ["reviews:read"],
+    comments_list: ["comments:read"],
+    export_review: ["reviews:read", "comments:read"],
+    export_comments: ["comments:read"]
+
+  # 30 write requests per minute per IP, or per service account
   plug :rate_limit_write when action in [:create, :update]
 
   def create(conn, %{"files" => files} = params) when is_list(files) and files != [] do
@@ -254,6 +267,7 @@ defmodule CritWeb.ApiController do
     scope = api_scope(conn)
 
     with {:ok, existing_review} <- get_upsert_review(token, delete_token),
+         :ok <- upsert_access(existing_review, scope),
          :ok <- validate_upsert_comment_policy(scope, existing_review, params) do
       case Reviews.upsert_review(scope, token, delete_token, payload) do
         {:ok, :updated, review} ->
@@ -267,6 +281,9 @@ defmodule CritWeb.ApiController do
 
         {:error, :unauthorized} ->
           conn |> put_status(401) |> json(%{error: "unauthorized"})
+
+        {:error, :forbidden} ->
+          forbidden_token_actor(conn)
 
         {:error, %Ecto.Changeset{} = changeset} ->
           errors = Ecto.Changeset.traverse_errors(changeset, fn {msg, _opts} -> msg end)
@@ -284,12 +301,40 @@ defmodule CritWeb.ApiController do
       {:error, :unauthorized} ->
         conn |> put_status(401) |> json(%{error: "unauthorized"})
 
+      {:error, :no_org_access} ->
+        not_found(conn)
+
+      {:error, :forbidden} ->
+        forbidden_token_actor(conn)
+
       {:error, :comment_policy_not_allowed} ->
         policy_error(conn, :comment_policy_not_allowed)
 
       {:error, :invalid_comment_policy} ->
         policy_error(conn, :invalid_comment_policy)
     end
+  end
+
+  # The delete_token alone is not enough: the caller must still be allowed to
+  # see the review (org membership, or the service account's own org) and,
+  # for service-account reviews, be that service account.
+  defp upsert_access(review, scope) do
+    with {:org, :ok} <- {:org, Reviews.check_org_access(review, scope)},
+         :ok <- Reviews.check_token_actor(scope, review) do
+      :ok
+    else
+      {:org, _} -> {:error, :no_org_access}
+      {:error, :forbidden} -> {:error, :forbidden}
+    end
+  end
+
+  defp forbidden_token_actor(conn) do
+    conn
+    |> put_status(403)
+    |> json(%{
+      error:
+        "This review can only be changed by the service account that created it, with its token"
+    })
   end
 
   defp get_upsert_review(token, delete_token) do
@@ -322,6 +367,10 @@ defmodule CritWeb.ApiController do
       :error -> {:error, :invalid_comment_policy}
     end
   end
+
+  defp can_manage_comment_policy?(%Scope{} = scope, %{service_account_id: owner_sa_id})
+       when not is_nil(owner_sa_id),
+       do: Scope.service_account_id(scope) == owner_sa_id
 
   defp can_manage_comment_policy?(%Scope{} = scope, %{user_id: owner_id})
        when not is_nil(owner_id),
@@ -393,12 +442,15 @@ defmodule CritWeb.ApiController do
 
   def delete_review(conn, %{"delete_token" => delete_token})
       when is_binary(delete_token) and delete_token != "" do
-    case Reviews.delete_by_delete_token(delete_token) do
+    case Reviews.delete_by_delete_token(api_scope(conn), delete_token) do
       :ok ->
         send_resp(conn, 204, "")
 
       {:error, :not_found} ->
         not_found(conn)
+
+      {:error, :forbidden} ->
+        forbidden_token_actor(conn)
 
       {:error, :delete_failed} ->
         conn |> put_status(500) |> json(%{error: "Failed to delete review"})
@@ -531,25 +583,25 @@ defmodule CritWeb.ApiController do
   # Handled by LocalhostCors plug — this action is never reached.
   def options(conn, _params), do: send_resp(conn, 204, "")
 
-  # Build a scope from the API's bearer-auth assigns. The API pipeline does
-  # not run the browser pipeline, so we don't have a session-derived scope
-  # here — only the Bearer-token-resolved `:current_user`.
-  defp api_scope(conn) do
-    case conn.assigns[:current_user] do
-      nil -> %Scope{}
-      user -> Scope.for_user(user)
-    end
-  end
+  # The scope ApiAuth resolved from the bearer token (user or service
+  # account). The API pipeline does not run the browser pipeline, so there
+  # is no session scope here; no token means an empty, anonymous scope.
+  defp api_scope(conn), do: conn.assigns[:current_scope] || %Scope{}
 
-  # Rate-limit POST /api/reviews: 30 per minute per IP.
+  # Rate-limit POST /api/reviews and PUT /api/reviews/:token: 30 per minute
+  # per IP, or per service account (agents often share CI egress IPs).
   # Disabled in E2E test mode to avoid test flakiness.
   defp rate_limit_write(conn, _opts) do
     if System.get_env("E2E") == "true" do
       conn
     else
-      ip = conn.remote_ip |> :inet.ntoa() |> to_string()
+      key =
+        case Scope.service_account_id(api_scope(conn)) do
+          nil -> "write:" <> (conn.remote_ip |> :inet.ntoa() |> to_string())
+          sa_id -> "write:sa:" <> sa_id
+        end
 
-      case Crit.RateLimit.hit("write:#{ip}", :timer.minutes(1), 30) do
+      case Crit.RateLimit.hit(key, :timer.minutes(1), 30) do
         {:allow, _} ->
           conn
 

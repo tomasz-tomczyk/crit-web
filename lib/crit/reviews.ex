@@ -9,6 +9,7 @@ defmodule Crit.Reviews do
     Comment,
     Notifications,
     ReviewRoundSnapshot,
+    ServiceAccount,
     Settings,
     Statistics,
     User
@@ -195,6 +196,7 @@ defmodule Crit.Reviews do
     |> Ecto.Changeset.put_change(:author_identity, if(user_id, do: nil, else: scope.identity))
     |> Ecto.Changeset.put_change(:author_display_name, scope.display_name)
     |> Ecto.Changeset.put_change(:user_id, user_id)
+    |> Ecto.Changeset.put_change(:service_account_id, Scope.service_account_id(scope))
     |> Ecto.Changeset.put_change(:review_round, review.review_round)
     |> then(fn cs ->
       if file_path, do: Ecto.Changeset.put_change(cs, :file_path, file_path), else: cs
@@ -205,8 +207,12 @@ defmodule Crit.Reviews do
   defp check_comment_policy(_scope, %Review{comment_policy: :disallowed}),
     do: {:error, :comments_disallowed}
 
-  defp check_comment_policy(%Scope{user: nil}, %Review{comment_policy: :logged_in_only}),
-    do: {:error, :comments_require_login}
+  # A service account is an authenticated caller.
+  defp check_comment_policy(
+         %Scope{user: nil, service_account: nil},
+         %Review{comment_policy: :logged_in_only}
+       ),
+       do: {:error, :comments_require_login}
 
   defp check_comment_policy(_scope, _review), do: :ok
 
@@ -356,9 +362,16 @@ defmodule Crit.Reviews do
     end
   end
 
-  # Owner-only mutation gate. Anonymous-owned reviews (`user_id: nil`) are
-  # never modifiable through scope-authed paths — they're administered via
-  # their `delete_token` (see `delete_by_delete_token/1`).
+  # Owner-only mutation gate. A service account owns only the reviews it
+  # created. Anonymous-owned reviews (`user_id: nil`) are never modifiable
+  # through scope-authed paths — they're administered via their
+  # `delete_token` (see `delete_by_delete_token/2`).
+  defp scope_can_modify_review?(
+         %Scope{service_account: %ServiceAccount{id: sa_id}},
+         %Review{service_account_id: owner_sa_id}
+       ),
+       do: owner_sa_id == sa_id
+
   defp scope_can_modify_review?(%Scope{}, %Review{user_id: nil}), do: false
 
   defp scope_can_modify_review?(%Scope{} = scope, %Review{user_id: owner_id}) do
@@ -378,6 +391,12 @@ defmodule Crit.Reviews do
         select: r.token
     )
   end
+
+  defp comment_owned_by?(
+         %Scope{service_account: %ServiceAccount{id: sa_id}},
+         %Comment{service_account_id: comment_sa_id}
+       ),
+       do: comment_sa_id == sa_id
 
   defp comment_owned_by?(%Scope{} = scope, %Comment{user_id: nil, author_identity: ai}) do
     not is_nil(ai) and ai == scope.identity
@@ -414,9 +433,10 @@ defmodule Crit.Reviews do
       |> Enum.sum()
 
     user_id = Scope.user_id(scope)
+    service_account_id = Scope.service_account_id(scope)
     cli_args = Keyword.get(opts, :cli_args) || []
     review_type = Keyword.get(opts, :review_type) || "files"
-    org_slug = Keyword.get(opts, :org)
+    org_slug = Keyword.get(opts, :org) || service_account_org_slug(scope)
     explicit_visibility = Keyword.get(opts, :visibility)
     explicit_comment_policy = Keyword.get(opts, :comment_policy)
 
@@ -440,6 +460,11 @@ defmodule Crit.Reviews do
           |> Ecto.Changeset.put_change(:comment_policy, comment_policy)
           |> then(fn cs ->
             if user_id, do: Ecto.Changeset.put_change(cs, :user_id, user_id), else: cs
+          end)
+          |> then(fn cs ->
+            if service_account_id,
+              do: Ecto.Changeset.put_change(cs, :service_account_id, service_account_id),
+              else: cs
           end)
           |> then(fn cs ->
             case org_attrs do
@@ -488,6 +513,22 @@ defmodule Crit.Reviews do
     end
   end
 
+  # A service account can only create reviews in its own org. Another slug
+  # (existing or not) is refused the same way, so it learns nothing about
+  # other orgs.
+  defp resolve_org(
+         %Scope{service_account: %ServiceAccount{}} = scope,
+         org_slug,
+         explicit_visibility,
+         settings
+       ) do
+    if org_slug == service_account_org_slug(scope) do
+      org_visibility(Scope.org_id(scope), explicit_visibility, settings)
+    else
+      {:error, :not_a_member}
+    end
+  end
+
   defp resolve_org(%Scope{} = scope, org_slug, explicit_visibility, settings) do
     user_id = Scope.user_id(scope)
 
@@ -504,29 +545,37 @@ defmodule Crit.Reviews do
               {:error, :not_a_member}
 
             {:ok, _membership} ->
-              visibility = explicit_visibility || :organization
-
-              cond do
-                visibility == :organization and
-                    Settings.visibility_allowed?(:organization, settings) ->
-                  {:ok, %{organization_id: org.id, visibility: visibility}}
-
-                visibility == :organization ->
-                  {:error, :visibility_not_allowed}
-
-                is_nil(Settings.normalize_visibility(visibility)) ->
-                  {:error, :invalid_visibility}
-
-                Settings.visibility_allowed?(visibility, settings) ->
-                  {:ok, %{organization_id: org.id, visibility: visibility}}
-
-                true ->
-                  {:error, :visibility_not_allowed}
-              end
+              org_visibility(org.id, explicit_visibility, settings)
           end
       end
     end
   end
+
+  defp org_visibility(org_id, explicit_visibility, settings) do
+    visibility = explicit_visibility || :organization
+
+    cond do
+      visibility == :organization and Settings.visibility_allowed?(:organization, settings) ->
+        {:ok, %{organization_id: org_id, visibility: visibility}}
+
+      visibility == :organization ->
+        {:error, :visibility_not_allowed}
+
+      is_nil(Settings.normalize_visibility(visibility)) ->
+        {:error, :invalid_visibility}
+
+      Settings.visibility_allowed?(visibility, settings) ->
+        {:ok, %{organization_id: org_id, visibility: visibility}}
+
+      true ->
+        {:error, :visibility_not_allowed}
+    end
+  end
+
+  defp service_account_org_slug(%Scope{service_account: %ServiceAccount{}} = scope),
+    do: scope.organization.slug
+
+  defp service_account_org_slug(%Scope{}), do: nil
 
   defp resolve_comment_policy(nil, settings), do: {:ok, Settings.default_comment_policy(settings)}
 
@@ -628,11 +677,14 @@ defmodule Crit.Reviews do
   Returns {:ok, :updated, review}, {:ok, :no_changes, review}, or {:error, reason}.
   `{:error, :round_conflict}` means another share of the same review bumped
   the round at the same time; nothing was saved and the client can retry.
+  `{:error, :forbidden}` means the delete_token matched but the caller may
+  not update this review (see `check_token_actor/2`).
   """
   def upsert_review(%Scope{} = scope, token, delete_token, payload) do
     user_id = Scope.user_id(scope)
 
-    with {:ok, review} <- fetch_review_for_update(token, delete_token) do
+    with {:ok, review} <- fetch_review_for_update(token, delete_token),
+         :ok <- check_token_actor(scope, review) do
       files = payload["files"] || []
       cli_args = payload["cli_args"]
 
@@ -751,6 +803,23 @@ defmodule Crit.Reviews do
   defp upsert_review_changeset(review, review_changes, _cli_args) do
     Review.update_changeset(review, review_changes)
   end
+
+  @doc """
+  Second gate for `delete_token`-authorised mutations (upsert, delete), run
+  after the token matched:
+
+    * A service account may only act on reviews it created.
+    * A review created by a service account needs that service account's
+      bearer token; its `delete_token` alone is refused.
+
+  Returns `:ok` or `{:error, :forbidden}`.
+  """
+  def check_token_actor(%Scope{service_account: %ServiceAccount{id: sa_id}}, %Review{} = review) do
+    if review.service_account_id == sa_id, do: :ok, else: {:error, :forbidden}
+  end
+
+  def check_token_actor(%Scope{}, %Review{service_account_id: nil}), do: :ok
+  def check_token_actor(%Scope{}, %Review{}), do: {:error, :forbidden}
 
   defp fetch_review_for_update(token, delete_token) do
     case Repo.one(from r in Review, where: r.token == ^token) do
@@ -1320,19 +1389,29 @@ defmodule Crit.Reviews do
     end
   end
 
-  @doc "Delete a review by its delete token. Returns :ok or {:error, :not_found} or {:error, :delete_failed}."
-  def delete_by_delete_token(delete_token) do
-    case Repo.get_by(Review, delete_token: delete_token) do
-      nil ->
-        {:error, :not_found}
+  @doc """
+  Delete a review by its delete token, acting as `scope` (see
+  `check_token_actor/2`: service-account reviews need their service
+  account's bearer token).
 
-      review ->
-        case Repo.delete(review) do
-          {:ok, _} -> :ok
-          {:error, _changeset} -> {:error, :delete_failed}
-        end
+  Returns :ok, {:error, :not_found}, {:error, :forbidden} or
+  {:error, :delete_failed}.
+  """
+  def delete_by_delete_token(%Scope{} = scope, delete_token) do
+    with %Review{} = review <- Repo.get_by(Review, delete_token: delete_token),
+         :ok <- check_token_actor(scope, review) do
+      case Repo.delete(review) do
+        {:ok, _} -> :ok
+        {:error, _changeset} -> {:error, :delete_failed}
+      end
+    else
+      nil -> {:error, :not_found}
+      {:error, :forbidden} -> {:error, :forbidden}
     end
   end
+
+  @doc "Anonymous `delete_by_delete_token/2`."
+  def delete_by_delete_token(delete_token), do: delete_by_delete_token(%Scope{}, delete_token)
 
   @doc """
   Returns all reviews as plain maps with comment/file counts and first file path.
@@ -1442,8 +1521,37 @@ defmodule Crit.Reviews do
     end
   end
 
+  # A service account lists only its org: the org's shared reviews plus the
+  # reviews it created there. `org` may name its own org or be omitted.
+  def list_reviews_page(%Scope{service_account: %ServiceAccount{id: sa_id}} = scope, opts) do
+    flop_opts = [for: Review, repo: Repo]
+
+    with {:ok, org_id} <- service_account_page_org(scope, opts[:org]),
+         {:ok, flop} <- validate_page_params(opts, flop_opts) do
+      filter = {:org_for_service_account, org_id, sa_id}
+      {reviews, meta} = Flop.run(review_summaries_query(filter), flop, flop_opts)
+
+      {:ok,
+       %{
+         reviews: reviews,
+         has_more: meta.has_next_page?,
+         next_cursor: if(meta.has_next_page?, do: meta.end_cursor)
+       }}
+    end
+  end
+
   def list_reviews_page(%Scope{}, _opts),
     do: {:ok, %{reviews: [], has_more: false, next_cursor: nil}}
+
+  defp service_account_page_org(scope, nil), do: {:ok, Scope.org_id(scope)}
+
+  defp service_account_page_org(scope, slug) when is_binary(slug) do
+    if slug == service_account_org_slug(scope),
+      do: {:ok, Scope.org_id(scope)},
+      else: {:error, :not_a_member}
+  end
+
+  defp service_account_page_org(_scope, _org), do: {:error, {:invalid_params, "org is invalid"}}
 
   defp review_page_filter(user_id, nil), do: {:ok, {:user, user_id}}
 
@@ -1551,6 +1659,14 @@ defmodule Crit.Reviews do
       where:
         r.organization_id == ^org_id and
           (r.visibility in [:organization, :public] or r.user_id == ^user_id)
+    )
+  end
+
+  defp apply_review_filter(query, {:org_for_service_account, org_id, sa_id}) do
+    from(r in query,
+      where:
+        r.organization_id == ^org_id and
+          (r.visibility in [:organization, :public] or r.service_account_id == ^sa_id)
     )
   end
 
@@ -1676,7 +1792,17 @@ defmodule Crit.Reviews do
     - :public → anyone
     - :organization or :unlisted → org members only
   When organization_id is nil (including orphaned reviews): existing behavior.
+
+  A service account reaches only reviews of its own organization, whatever
+  their visibility. Personal reviews and other orgs' reviews (public ones
+  included) are refused.
   """
+  def check_org_access(%Review{} = review, %Scope{service_account: %ServiceAccount{}} = scope) do
+    if review.organization_id != nil and review.organization_id == Scope.org_id(scope),
+      do: :ok,
+      else: {:error, :unauthorized}
+  end
+
   def check_org_access(%Review{organization_id: nil, visibility: :organization}, _scope),
     do: {:error, :unauthorized}
 
@@ -1783,6 +1909,16 @@ defmodule Crit.Reviews do
   defp resolve_comment_changes(_comment, resolved, _review_round),
     do: [resolved: resolved]
 
+  # A service account resolves only its own comments, even on reviews it
+  # created: the "review owner can resolve anything" rule is for humans.
+  defp can_resolve_comment?(
+         %Scope{service_account: %ServiceAccount{id: sa_id}},
+         %Comment{} = comment,
+         %Review{}
+       ) do
+    if comment.service_account_id == sa_id, do: :ok, else: {:error, :unauthorized}
+  end
+
   defp can_resolve_comment?(%Scope{} = scope, %Comment{} = comment, %Review{} = review) do
     scope_uid = Scope.user_id(scope)
 
@@ -1842,6 +1978,7 @@ defmodule Crit.Reviews do
       |> Ecto.Changeset.put_change(:review_id, parent.review_id)
       |> Ecto.Changeset.put_change(:author_identity, if(user_id, do: nil, else: identity))
       |> Ecto.Changeset.put_change(:user_id, user_id)
+      |> Ecto.Changeset.put_change(:service_account_id, Scope.service_account_id(scope))
       |> Ecto.Changeset.put_change(:author_display_name, display_name)
 
     Ecto.Multi.new()
