@@ -379,7 +379,12 @@ defmodule Crit.ReviewsResponsesTest do
       ana = Scope.for_user(ctx.reviewer)
 
       {:ok, review} =
-        Reviews.create_review(ana, @files, 0, [payload_comment("c_1", "fix")], [],
+        Reviews.create_review(
+          ana,
+          @files,
+          0,
+          [Map.put(payload_comment("c_1", "fix"), "user_id", ctx.reviewer.id)],
+          [],
           responses: [payload_response()]
         )
 
@@ -397,6 +402,46 @@ defmodule Crit.ReviewsResponsesTest do
 
       # Payload comments are never drafts.
       assert [%Comment{pending: false}] = Repo.all(Comment)
+    end
+
+    test "only link the importing user's own comments", ctx do
+      owner = Scope.for_user(ctx.owner)
+      ana = Scope.for_user(ctx.reviewer)
+
+      # The owner's published comment and an anonymous one, both with
+      # external ids Ana's payload will name.
+      {:ok, review} =
+        Reviews.create_review(
+          owner,
+          @files,
+          0,
+          [
+            Map.put(payload_comment("c_owner", "owner's"), "user_id", ctx.owner.id),
+            payload_comment("c_anon", "anon")
+          ],
+          []
+        )
+
+      [owner_comment] = Repo.all(from c in Comment, where: c.external_id == "c_owner")
+      {:ok, owner_response} = Reviews.submit_response(owner, review, %{"state" => "commented"})
+      Repo.update_all(from(c in Comment, where: c.id == ^owner_comment.id),
+        set: [response_id: owner_response.id]
+      )
+
+      assert {:ok, _, _} =
+               Reviews.upsert_review(ana, review.token, review.delete_token, %{
+                 "files" => @files,
+                 "responses" => [
+                   payload_response(%{"comment_external_ids" => ["c_owner", "c_anon"]})
+                 ]
+               })
+
+      [imported] = Enum.filter(Reviews.list_responses(review), &(&1.user_id == ctx.reviewer.id))
+      assert Reviews.serialize_response(imported).comment_external_ids == []
+
+      by_ext = Repo.all(Comment) |> Map.new(&{&1.external_id, &1.response_id})
+      assert by_ext["c_owner"] == owner_response.id
+      assert by_ext["c_anon"] == nil
     end
 
     test "re-sharing the same response is idempotent and updates it", ctx do
@@ -515,9 +560,10 @@ defmodule Crit.ReviewsResponsesTest do
 
     test "a re-shared comment keeps the response it was submitted with", ctx do
       ana = Scope.for_user(ctx.reviewer)
+      own = &Map.put(&1, "user_id", ctx.reviewer.id)
 
       {:ok, review} =
-        Reviews.create_review(ana, @files, 0, [payload_comment("c_1", "fix")], [],
+        Reviews.create_review(ana, @files, 0, [own.(payload_comment("c_1", "fix"))], [],
           responses: [payload_response()]
         )
 
@@ -526,7 +572,7 @@ defmodule Crit.ReviewsResponsesTest do
       assert {:ok, _, _} =
                Reviews.upsert_review(ana, review.token, review.delete_token, %{
                  "files" => @files,
-                 "comments" => [payload_comment("c_1", "fix, edited")]
+                 "comments" => [own.(payload_comment("c_1", "fix, edited"))]
                })
 
       assert [%Comment{body: "fix, edited", response_id: rid}] = Repo.all(Comment)

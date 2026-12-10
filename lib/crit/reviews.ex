@@ -2905,22 +2905,23 @@ defmodule Crit.Reviews do
                    r.user_id == ^user_id,
                select: r.id
            ) do
-      link_imported_comments(review, id, entry.comment_external_ids)
+      link_imported_comments(review, user_id, id, entry.comment_external_ids)
     end
 
     :ok
   end
 
   # Payload comments are never drafts; link the published ones the local
-  # response grouped.
-  defp link_imported_comments(_review, _response_id, []), do: :ok
+  # response grouped. Only the importing user's own comments: a payload
+  # can't move another author's comment into this user's response.
+  defp link_imported_comments(_review, _user_id, _response_id, []), do: :ok
 
-  defp link_imported_comments(review, response_id, external_ids) do
+  defp link_imported_comments(review, user_id, response_id, external_ids) do
     Repo.update_all(
       from(c in Comment,
         where:
-          c.review_id == ^review.id and c.external_id in ^external_ids and not c.pending and
-            is_nil(c.parent_id)
+          c.review_id == ^review.id and c.external_id in ^external_ids and
+            c.user_id == ^user_id and not c.pending and is_nil(c.parent_id)
       ),
       set: [response_id: response_id]
     )
