@@ -33,6 +33,9 @@ defmodule Crit.Review do
 
     belongs_to :user, Crit.User, type: :binary_id
     belongs_to :organization, Crit.Organizations.Organization, type: :binary_id
+    # Set when a service account created the review. Mutually exclusive with
+    # `user_id` (DB check `reviews_single_owner_check`).
+    belongs_to :service_account, Crit.ServiceAccount, type: :binary_id
 
     has_many :comments, Crit.Comment
     has_many :round_snapshots, Crit.ReviewRoundSnapshot
