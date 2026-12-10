@@ -140,9 +140,10 @@
                   comment_count={review.comment_count}
                   link_to={~p"/r/#{review.token}"}
                   author={
-                    if review.author_name || review.author_email || review.author_avatar_url do
+                    if Reviews.summary_author_name(review) || review.author_email ||
+                         review.author_avatar_url do
                       %{
-                        name: review.author_name,
+                        name: Reviews.summary_author_name(review),
                         email: review.author_email,
                         avatar_url: review.author_avatar_url
                       }

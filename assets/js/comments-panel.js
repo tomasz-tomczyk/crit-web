@@ -18,6 +18,7 @@
 import markdownit from "markdown-it"
 import { sanitizeCommentHtml, normalizeCommentMarkdown } from "./comment-html"
 import { applyAutoTextDirection } from "./text-direction"
+import { appendBotBadge } from "./author-badge"
 import remoteImages from "../vendor/crit/crit-remote-images.js"
 
 // ---- Shared helpers ---------------------------------------------------------
@@ -247,6 +248,7 @@ export function renderReplyList(comment, adapter) {
     replyMeta.className = 'reply-meta'
     const isOwnReply = adapter.isOwn(reply)
     replyMeta.appendChild(buildAuthorEl(reply, adapter, { reply: true }))
+    appendBotBadge(replyMeta, reply)
     const replyTime = document.createElement('span')
     replyTime.className = 'reply-time'
     replyTime.textContent = formatTime(reply.created_at)
@@ -552,6 +554,7 @@ export function renderCommentCard(comment, adapter) {
   headerLeft.appendChild(collapseBtn)
 
   headerLeft.appendChild(buildAuthorEl(comment, adapter))
+  appendBotBadge(headerLeft, comment)
 
   // Mode-specific badges (files: round + line-ref; preview: pin number).
   if (adapter.headerBadges) {
