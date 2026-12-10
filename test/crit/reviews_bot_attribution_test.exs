@@ -254,6 +254,76 @@ defmodule Crit.ReviewsBotAttributionTest do
       assert by_id["g1"].author_display_name == "Guest"
       assert by_id["new"].service_account_id == sa.id
     end
+
+    test "a service account's re-share can't rewrite, resolve or drop a person's comment",
+         %{scope: scope, sa: sa, alice: alice} do
+      {:ok, review} = Reviews.create_review(scope, @files, 1, [line_comment(%{})], [])
+
+      {:ok, human} =
+        Reviews.create_comment(Scope.for_user(alice), review, %{
+          "start_line" => 4,
+          "end_line" => 4,
+          "body" => "please fix",
+          "scope" => "line"
+        })
+
+      # What the agent sends back after `crit fetch`: the web comment carries
+      # its web id as external_id, rewritten and resolved, plus a reply.
+      fetched_human =
+        line_comment(%{
+          "external_id" => human.id,
+          "start_line" => 4,
+          "end_line" => 4,
+          "body" => "rewritten",
+          "resolved" => true,
+          "replies" => [%{"body" => "done", "external_id" => "bot-reply"}]
+        })
+
+      own = line_comment(%{"resolved" => true})
+
+      assert {:ok, _, _} =
+               Reviews.upsert_review(scope, review.token, review.delete_token, %{
+                 "files" => @files,
+                 "comments" => [own, fetched_human]
+               })
+
+      by_id = review |> comments() |> Map.new(&{&1.id, &1})
+      kept = by_id[human.id]
+      assert kept.body == "please fix"
+      refute kept.resolved
+      assert kept.user_id == alice.id
+      assert [%{body: "done", service_account_id: sa_id}] = kept.replies
+      assert sa_id == sa.id
+
+      assert [bot] = Enum.filter(Map.values(by_id), &(&1.service_account_id == sa.id))
+      assert bot.resolved
+
+      # Leaving it out of the payload doesn't delete it either.
+      assert {:ok, _, _} =
+               Reviews.upsert_review(scope, review.token, review.delete_token, %{
+                 "files" => [
+                   %{"path" => "plan.md", "content" => "# Plan\n\nStep 0\nStep 1\nStep 2"}
+                 ],
+                 "comments" => []
+               })
+
+      assert [%{id: id, body: "please fix", start_line: 5}] = comments(review)
+      assert id == human.id
+    end
+
+    test "a user's re-share still replaces every comment", %{alice: alice, org: org} do
+      _ = org
+      user_scope = Scope.for_user(alice)
+      {:ok, review} = Reviews.create_review(user_scope, @files, 1, [line_comment(%{})], [])
+
+      assert {:ok, _, _} =
+               Reviews.upsert_review(user_scope, review.token, review.delete_token, %{
+                 "files" => @files,
+                 "comments" => []
+               })
+
+      assert comments(review) == []
+    end
   end
 
   describe "Output export" do
