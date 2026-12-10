@@ -87,6 +87,72 @@ defmodule Crit.ReviewsBotAttributionTest do
     end
   end
 
+  describe "payload author names ending in [bot]" do
+    test "are stripped for a user sharer, on their own and on others' comments",
+         %{alice: alice} do
+      {:ok, review} =
+        Reviews.create_review(
+          Scope.for_user(alice),
+          @files,
+          1,
+          [
+            line_comment(%{
+              "user_id" => alice.id,
+              "author_display_name" => "Alice[bot]",
+              "external_id" => "mine"
+            }),
+            line_comment(%{
+              "author" => "ci-agent [BOT]",
+              "external_id" => "theirs",
+              "replies" => [%{"body" => "ok", "author" => "[bot]", "external_id" => "r1"}]
+            })
+          ],
+          []
+        )
+
+      by_id = review |> comments() |> Map.new(&{&1.external_id, &1})
+
+      assert by_id["mine"].author_display_name == "Alice"
+      assert by_id["theirs"].author_display_name == "ci-agent"
+      assert by_id["theirs"].service_account_id == nil
+      [reply] = by_id["theirs"].replies
+      assert reply.author_display_name == nil
+      refute Reviews.serialize_comment(by_id["theirs"]).author_display_name =~ "[bot]"
+    end
+
+    test "are stripped for an anonymous sharer" do
+      {:ok, review} =
+        Reviews.create_review(
+          Scope.for_visitor("visitor-1"),
+          @files,
+          1,
+          [line_comment(%{"author" => "helper[bot]"})],
+          []
+        )
+
+      [comment] = comments(review)
+      assert comment.author_display_name == "helper"
+      assert Reviews.serialize_comment(comment).author_type == "identity"
+    end
+
+    test "are stripped on an anonymous re-share too", %{alice: alice} do
+      {:ok, review} = Reviews.create_review(Scope.for_user(alice), @files, 1, [], [])
+
+      payload = %{"files" => @files, "comments" => [line_comment(%{"author" => "Bob[bot]"})]}
+
+      assert {:ok, _, _} =
+               Reviews.upsert_review(
+                 Scope.for_visitor("visitor-1"),
+                 review.token,
+                 review.delete_token,
+                 payload
+               )
+
+      [comment] = comments(review)
+      assert comment.author_display_name == "Bob"
+    end
+  end
+
   describe "upsert_review/4 re-shares" do
     test "a service account's re-share keeps its attribution", %{scope: scope, sa: sa} do
       {:ok, review} = Reviews.create_review(scope, @files, 1, [line_comment(%{})], [])

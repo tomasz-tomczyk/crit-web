@@ -60,6 +60,16 @@ defmodule Crit.DisplayNameTest do
       assert DisplayName.parse(name) == {:error, :reserved}
     end
 
+    test "strip_bot_suffix/1 removes it, repeated and in any case" do
+      assert DisplayName.strip_bot_suffix("octocat[bot]") == "octocat"
+      assert DisplayName.strip_bot_suffix(" Octo Cat [BOT] ") == "Octo Cat"
+      assert DisplayName.strip_bot_suffix("x[bot][Bot]") == "x"
+      assert DisplayName.strip_bot_suffix("[bot] fan") == "[bot] fan"
+      assert DisplayName.strip_bot_suffix("[bot]") == nil
+      assert DisplayName.strip_bot_suffix("   ") == nil
+      assert DisplayName.strip_bot_suffix(nil) == nil
+    end
+
     test "parse/1 reports blank names" do
       assert DisplayName.parse("  ") == {:error, :blank}
       assert DisplayName.parse(nil) == {:error, :blank}
