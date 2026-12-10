@@ -306,15 +306,64 @@ defmodule CritWeb.ResponsesApiTest do
                "author_type" => "user",
                "author_user_id" => ctx.reviewer.id,
                "origin" => "web",
-               "is_review_owner" => false
+               "is_review_owner" => false,
+               "author_is_org_member" => false
              }
 
       assert [
-               %{"id" => id1, "is_review_owner" => true, "author_user_id" => owner_id},
-               %{"id" => id2, "is_review_owner" => false}
+               %{
+                 "id" => id1,
+                 "is_review_owner" => true,
+                 "author_user_id" => owner_id,
+                 "author_is_org_member" => true
+               },
+               %{"id" => id2, "is_review_owner" => false, "author_is_org_member" => false}
              ] = body["responses_in_round"]
 
       assert {id1, id2, owner_id} == {mine.id, theirs.id, ctx.owner.id}
+    end
+
+    test "author_is_org_member on an org review, in status and the responses list", ctx do
+      org = organization_fixture(ctx.owner)
+      membership_fixture(org, ctx.reviewer)
+      outsider = oauth_user_fixture(%{name: "Outsider"})
+      sa = service_account_fixture(org)
+      {sa_token, _} = service_account_token_fixture(sa)
+
+      {:ok, review} =
+        Reviews.create_review(Scope.for_user(ctx.owner), @files, 0, [], [], org: org.slug)
+
+      {:ok, member} =
+        Reviews.submit_response(Scope.for_user(ctx.reviewer), review, %{"state" => "approved"})
+
+      {:ok, stranger} =
+        Reviews.submit_response(Scope.for_user(outsider), review, %{"state" => "approved"})
+
+      bot =
+        sa_token
+        |> bearer()
+        |> post(~p"/api/reviews/#{review.token}/responses", %{"state" => "approved"})
+        |> json_response(201)
+
+      assert bot["author_is_org_member"] == true
+
+      expected = %{member.id => true, stranger.id => false, bot["id"] => true}
+
+      status =
+        sa_token |> bearer() |> get(~p"/api/reviews/#{review.token}/status") |> json_response(200)
+
+      assert Map.new(status["responses_in_round"], &{&1["id"], &1["author_is_org_member"]}) ==
+               expected
+
+      assert status["latest_response"]["author_is_org_member"] == true
+
+      list =
+        sa_token
+        |> bearer()
+        |> get(~p"/api/reviews/#{review.token}/responses")
+        |> json_response(200)
+
+      assert Map.new(list, &{&1["id"], &1["author_is_org_member"]}) == expected
     end
 
     test "answers a matching If-None-Match with 304 until a response lands", ctx do

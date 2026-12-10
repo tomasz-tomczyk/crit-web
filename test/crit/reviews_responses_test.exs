@@ -339,13 +339,80 @@ defmodule Crit.ReviewsResponsesTest do
                author_type: "user",
                author_user_id: ctx.reviewer.id,
                origin: "web",
-               is_review_owner: false
+               is_review_owner: false,
+               author_is_org_member: false
              }
 
       assert [%{id: id1, is_review_owner: true}, %{id: id2, is_review_owner: false}] =
                status.responses_in_round
 
       assert {id1, id2} == {mine.id, theirs.id}
+    end
+  end
+
+  describe "author_is_org_member" do
+    defp respond(scope, review, state) do
+      {:ok, r} = Reviews.submit_response(scope, review, %{"state" => state})
+      r
+    end
+
+    defp flags(review) do
+      review = Reviews.get_by_token(review.token)
+      status = Reviews.review_status(review)
+      api = Reviews.serialize_responses_for_api(review, Reviews.list_responses(review))
+
+      # Status and the list endpoint agree.
+      by_id = Map.new(api, &{&1.id, &1.author_is_org_member})
+      for e <- status.responses_in_round, do: assert(by_id[e.id] == e.author_is_org_member)
+      assert status.latest_response.author_is_org_member == by_id[status.latest_response.id]
+
+      by_id
+    end
+
+    test "on a review without an org, only the owner's responses are true", ctx do
+      mine = respond(Scope.for_user(ctx.owner), ctx.review, "commented")
+      theirs = respond(Scope.for_user(ctx.reviewer), ctx.review, "approved")
+
+      assert flags(ctx.review) == %{mine.id => true, theirs.id => false}
+    end
+
+    test "on an org review: members and the org's service accounts are true", ctx do
+      org = organization_fixture(ctx.owner)
+      membership_fixture(org, ctx.reviewer)
+      sa = service_account_fixture(org)
+      other_org = organization_fixture(ctx.other)
+      outside_sa = service_account_fixture(other_org)
+
+      {:ok, review} =
+        Reviews.create_review(Scope.for_user(ctx.owner), @files, 0, [], [], org: org.slug)
+
+      member = respond(Scope.for_user(ctx.reviewer), review, "approved")
+      outsider = respond(Scope.for_user(ctx.other), review, "changes_requested")
+      bot = respond(service_account_scope(sa), review, "approved")
+      foreign_bot = respond(service_account_scope(outside_sa), review, "approved")
+
+      assert flags(review) == %{
+               member.id => true,
+               outsider.id => false,
+               bot.id => true,
+               foreign_bot.id => false
+             }
+
+      assert Reviews.author_is_org_member?(review, Reviews.list_responses(review) |> hd())
+    end
+
+    test "a member who leaves the org reads false afterwards", ctx do
+      org = organization_fixture(ctx.owner)
+      membership_fixture(org, ctx.reviewer)
+
+      {:ok, review} =
+        Reviews.create_review(Scope.for_user(ctx.owner), @files, 0, [], [], org: org.slug)
+
+      response = respond(Scope.for_user(ctx.reviewer), review, "approved")
+      assert flags(review) == %{response.id => true}
+
+      {:ok, _} = Crit.Organizations.leave_organization(org_scope(ctx.reviewer, org), org)
+      assert flags(review) == %{response.id => false}
     end
   end
 
@@ -424,6 +491,7 @@ defmodule Crit.ReviewsResponsesTest do
 
       [owner_comment] = Repo.all(from c in Comment, where: c.external_id == "c_owner")
       {:ok, owner_response} = Reviews.submit_response(owner, review, %{"state" => "commented"})
+
       Repo.update_all(from(c in Comment, where: c.id == ^owner_comment.id),
         set: [response_id: owner_response.id]
       )
