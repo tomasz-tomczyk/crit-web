@@ -1070,6 +1070,7 @@ defmodule Crit.ReviewsTest do
       assert serialized.body == "test reply"
       assert serialized.author_identity == "id2"
       assert serialized.author_display_name == "Bob"
+      assert serialized.author_type == "identity"
       assert Map.has_key?(serialized, :created_at)
 
       expected_keys =
@@ -1078,6 +1079,7 @@ defmodule Crit.ReviewsTest do
           :body,
           :author_identity,
           :author_display_name,
+          :author_type,
           :user_id,
           :created_at
         ])

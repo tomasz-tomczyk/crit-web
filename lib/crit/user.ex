@@ -49,6 +49,7 @@ defmodule Crit.User do
     |> validate_email()
     |> validate_password(opts)
     |> validate_length(:name, max: 80)
+    |> validate_not_bot_name()
     |> unique_constraint(:email, name: :users_email_lower_idx)
   end
 
@@ -64,6 +65,7 @@ defmodule Crit.User do
       user
       |> cast(attrs, [:name, :email])
       |> validate_length(:name, max: 80)
+      |> validate_not_bot_name()
 
     if Map.has_key?(attrs, "email") or Map.has_key?(attrs, :email) do
       changeset
@@ -185,5 +187,15 @@ defmodule Crit.User do
     email
     |> String.split("@", parts: 2)
     |> List.first()
+  end
+
+  # "[bot]" marks service accounts on comments, so people can't end their
+  # name with it. OAuth inserts skip this: the provider's name is not a choice.
+  defp validate_not_bot_name(changeset) do
+    validate_change(changeset, :name, fn :name, name ->
+      if Crit.DisplayName.reserved?(name),
+        do: [name: "can't end in [bot]"],
+        else: []
+    end)
   end
 end

@@ -12,7 +12,9 @@ defmodule Crit.ServiceAccount do
 
   alias Crit.Organizations.Organization
 
-  @max_name_length 64
+  # Comments show "<name>[bot]" and author names are capped at 40 characters
+  # (`Crit.DisplayName`), so the name leaves room for the 5-character suffix.
+  @max_name_length 35
   @max_webhook_url_length 2048
 
   schema "service_accounts" do
