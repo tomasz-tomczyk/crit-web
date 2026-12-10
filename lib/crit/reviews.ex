@@ -2402,39 +2402,43 @@ defmodule Crit.Reviews do
     end
   end
 
-  @doc "Update a reply's body if the caller's scope owns it. See `update_comment/3` for ownership rules."
+  @doc """
+  Update a reply's body if the caller's scope owns it. See `update_comment/3`
+  for ownership rules.
+
+  The returned reply has its `parent` loaded, so the caller can keep a reply
+  under a draft (`parent.pending`) away from other viewers.
+  """
   def update_reply(%Scope{} = scope, reply_id, body) do
-    case Repo.get(Comment, reply_id) do
-      nil ->
-        {:error, :not_found}
-
-      %Comment{parent_id: nil} ->
-        {:error, :not_found}
-
-      %Comment{} = reply ->
-        if comment_owned_by?(scope, reply) do
-          reply |> Comment.reply_changeset(%{"body" => body}) |> Repo.update()
-        else
-          {:error, :unauthorized}
-        end
+    with {:ok, reply} <- fetch_reply(reply_id) do
+      if comment_owned_by?(scope, reply) do
+        reply |> Comment.reply_changeset(%{"body" => body}) |> Repo.update()
+      else
+        {:error, :unauthorized}
+      end
     end
   end
 
-  @doc "Delete a reply if the caller's scope owns it. See `update_comment/3` for ownership rules."
+  @doc """
+  Delete a reply if the caller's scope owns it. See `update_comment/3` for
+  ownership rules. The returned reply has its `parent` loaded (see
+  `update_reply/3`).
+  """
   def delete_reply(%Scope{} = scope, reply_id) do
+    with {:ok, reply} <- fetch_reply(reply_id) do
+      if comment_owned_by?(scope, reply) or Scope.admin?(scope) do
+        Repo.delete(reply)
+      else
+        {:error, :unauthorized}
+      end
+    end
+  end
+
+  defp fetch_reply(reply_id) do
     case Repo.get(Comment, reply_id) do
-      nil ->
-        {:error, :not_found}
-
-      %Comment{parent_id: nil} ->
-        {:error, :not_found}
-
-      %Comment{} = reply ->
-        if comment_owned_by?(scope, reply) or Scope.admin?(scope) do
-          Repo.delete(reply)
-        else
-          {:error, :unauthorized}
-        end
+      nil -> {:error, :not_found}
+      %Comment{parent_id: nil} -> {:error, :not_found}
+      %Comment{} = reply -> {:ok, Repo.preload(reply, :parent)}
     end
   end
 
