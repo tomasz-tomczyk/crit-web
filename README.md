@@ -194,10 +194,16 @@ Body of `response.submitted`:
     "state": "changes_requested",
     "author": "Ana",
     "author_type": "user",
+    "author_is_org_member": true,
     "comments_url": "https://crit.example.com/api/reviews/KQ2MWBY2S775yOwOxgxME/comments"
   }
 }
 ```
+
+`author_is_org_member` is true when the author is a member of the review's
+organization when the event is sent, or a service account of that
+organization. It is never null. Use it to tell your own team's verdict from
+an outsider's on a public review.
 
 `ping` has `event`, `delivery_id`, `occurred_at` and `service_account.name`.
 

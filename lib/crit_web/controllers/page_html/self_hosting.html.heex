@@ -935,6 +935,7 @@
     "state": "changes_requested",
     "author": "Ana",
     "author_type": "user",
+    "author_is_org_member": true,
     "comments_url": "https://crit.example.com/api/reviews/KQ2MWBY2S775yOwOxgxME/comments"
   }
 }</pre>
@@ -946,6 +947,9 @@
         <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">author_type</code>
         is <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">user</code>
         or <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">service_account</code>.
+        <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">author_is_org_member</code>
+        is true when the author is a member of the review's organization when the event is sent,
+        or a service account of that organization; it is never null.
         A <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">ping</code>
         has <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">event</code>, <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">delivery_id</code>,
         <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">occurred_at</code>
