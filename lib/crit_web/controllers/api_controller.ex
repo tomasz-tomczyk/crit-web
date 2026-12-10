@@ -754,12 +754,18 @@ defmodule CritWeb.ApiController do
   defp parse_review_type(_), do: "files"
 
   # Track invalid token lookups: 10 per 5 minutes per IP, then return 429.
+  # Off in E2E test mode, like the write limit: access-matrix specs expect
+  # many 404s from one IP.
   defp not_found(conn) do
     ip = conn.remote_ip |> :inet.ntoa() |> to_string()
 
-    case Crit.RateLimit.hit("invalid_token:#{ip}", :timer.minutes(5), 10) do
-      {:allow, _} -> conn |> put_status(404) |> json(%{error: "Not found"})
-      {:deny, _} -> conn |> put_status(429) |> json(%{error: "Too many requests"})
+    if System.get_env("E2E") == "true" do
+      conn |> put_status(404) |> json(%{error: "Not found"})
+    else
+      case Crit.RateLimit.hit("invalid_token:#{ip}", :timer.minutes(5), 10) do
+        {:allow, _} -> conn |> put_status(404) |> json(%{error: "Not found"})
+        {:deny, _} -> conn |> put_status(429) |> json(%{error: "Too many requests"})
+      end
     end
   end
 end
