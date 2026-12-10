@@ -22,6 +22,8 @@ defmodule Crit.ServiceAccount do
     field :webhook_url, :string
     field :webhook_secret_encrypted, :binary, redact: true
     field :webhook_disabled_at, :utc_datetime
+    # Start of the current run of failed deliveries (nil after a success).
+    field :webhook_failing_since, :utc_datetime
 
     belongs_to :organization, Organization
     belongs_to :created_by_user, Crit.User
@@ -54,13 +56,16 @@ defmodule Crit.ServiceAccount do
   @doc """
   Changeset for setting or clearing the webhook URL. A blank URL clears it.
   The secret and `webhook_disabled_at` are set by the context.
+
+  Pass `resolve: false` to skip the DNS part of the URL check (form
+  validation on each keystroke); saving always resolves.
   """
-  def webhook_changeset(service_account, attrs) do
+  def webhook_changeset(service_account, attrs, opts \\ []) do
     service_account
     |> cast(attrs, [:webhook_url])
     |> update_change(:webhook_url, &blank_to_nil/1)
     |> validate_length(:webhook_url, max: @max_webhook_url_length)
-    |> validate_webhook_url()
+    |> validate_webhook_url(opts)
   end
 
   defp blank_to_nil(nil), do: nil
@@ -72,11 +77,11 @@ defmodule Crit.ServiceAccount do
     end
   end
 
-  # `Crit.Webhooks.validate_url/1` owns the rules (scheme today, the SSRF
-  # guard later), so every save path checks the same thing.
-  defp validate_webhook_url(changeset) do
+  # `Crit.Webhooks.validate_url/2` owns the rules (the SSRF guard), so every
+  # save path checks the same thing.
+  defp validate_webhook_url(changeset, opts \\ []) do
     validate_change(changeset, :webhook_url, fn :webhook_url, url ->
-      case Crit.Webhooks.validate_url(url) do
+      case Crit.Webhooks.validate_url(url, opts) do
         :ok -> []
         {:error, message} -> [webhook_url: message]
       end

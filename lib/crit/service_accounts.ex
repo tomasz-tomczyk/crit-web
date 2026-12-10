@@ -142,6 +142,9 @@ defmodule Crit.ServiceAccounts do
             {Ecto.Changeset.change(changeset, webhook_disabled_at: nil), nil}
         end
 
+      # Saving starts the auto-disable clock afresh (Crit.Webhooks).
+      changeset = Ecto.Changeset.change(changeset, webhook_failing_since: nil)
+
       case Repo.update(changeset) do
         {:ok, updated} -> {:ok, updated, secret}
         {:error, changeset} -> {:error, changeset}
