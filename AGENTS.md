@@ -17,7 +17,7 @@ crit-web/
 │   │   ├── reviews.ex               # Context: create/get/delete reviews with comments (10 MB total limit)
 │   │   ├── reviews/inactive_cleanup_worker.ex # Oban cron job: deletes reviews inactive for 30 days
 │   │   ├── output.ex                # Formats review data for API responses
-│   │   ├── display_name.ex          # Author display name logic (40-char max)
+│   │   ├── display_name.ex          # Author display name logic (40-char max; "[bot]" suffix reserved for service accounts)
 │   │   ├── integrations.ex          # Integration metadata (editors, AI tools)
 │   │   ├── changelog.ex             # GenServer: fetches and caches GitHub releases
 │   │   ├── rate_limit.ex            # Hammer-based rate limiting
