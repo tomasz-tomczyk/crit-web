@@ -19,6 +19,8 @@ import markdownit from "markdown-it"
 import { sanitizeCommentHtml, normalizeCommentMarkdown } from "./comment-html"
 import { applyAutoTextDirection } from "./text-direction"
 import { authorHandle, withBotLabel } from "./author-badge"
+import { appendPendingBadge } from "./responses"
+import { formatTime } from "./format-time"
 import remoteImages from "../vendor/crit/crit-remote-images.js"
 
 // ---- Shared helpers ---------------------------------------------------------
@@ -42,12 +44,7 @@ export function escapeHtml(str) {
     .replace(/"/g, "&quot;")
 }
 
-export function formatTime(isoStr) {
-  if (!isoStr) return ""
-  const d = new Date(isoStr)
-  if (isNaN(d.getTime())) return ""
-  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-}
+export { formatTime }
 
 export function authorColorIndex(author) {
   if (!author) return 0
@@ -553,6 +550,7 @@ export function renderCommentCard(comment, adapter) {
   headerLeft.appendChild(collapseBtn)
 
   headerLeft.appendChild(buildAuthorEl(comment, adapter))
+  appendPendingBadge(headerLeft, comment)
 
   // Mode-specific badges (files: round + line-ref; preview: pin number).
   if (adapter.headerBadges) {

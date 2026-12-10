@@ -32,6 +32,7 @@ import { createSettingsPanel } from "./settings-panel"
 import { changeThemePalette } from "./pierre-runtime"
 import { actionForEvent, getBinding } from "./shortcut-registry"
 import { pushMutation, mutationErrorMessage } from "./liveview-mutation"
+import { appendResponse, buildHistorySection, buildSubmitButtons, hasPendingComments, primaryMode, renderHistory, syncPrimaryLabels, upsertComments } from "./responses"
 
 // Chrome → Agent message types (copied verbatim from agent-protocol.js C2A).
 const C2A = {
@@ -243,6 +244,14 @@ export const PreviewMode = {
       this.canComment = !!can_comment
       this.renderPanel()
     })
+    // A submitted response publishes its comments: they replace the
+    // submitter's drafts, or appear for the first time for everyone else.
+    this.handleEvent("response_submitted", ({ response, comments }) => {
+      this.comments = upsertComments(this.comments, comments)
+      this.responses = appendResponse(this.responses, response)
+      renderHistory(this.responseHistory, this.responses)
+      this.afterCommentsChanged()
+    })
   },
 
   pushMutation(event, payload, options = {}) {
@@ -350,6 +359,9 @@ export const PreviewMode = {
     this.iframePane = this.el.querySelector(".crit-preview-iframe-pane")
     this.panel = this.el.querySelector("#commentsPanel")
     this.panelBody = this.el.querySelector("#critPreviewPanelBody")
+    // Response history sits between the panel header and the comment list.
+    this.responseHistory = buildHistorySection()
+    this.panel.insertBefore(this.responseHistory, this.panelBody)
     this.countBadge = this.el.querySelector("#commentsPanelCountBadge")
     this.resizer = this.el.querySelector("#commentsPanelResizer")
 
@@ -670,6 +682,9 @@ export const PreviewMode = {
     this.displayName = payload.display_name || ""
     this.isAdmin = !!payload.is_admin
     if (typeof payload.can_comment === "boolean") this.canComment = payload.can_comment
+    this.canRespond = payload.can_respond === true
+    this.responses = Array.isArray(payload.responses) ? payload.responses : []
+    renderHistory(this.responseHistory, this.responses)
 
     // Preview loads from the dedicated preview origin when configured.
     // This isolates user-authored JS/CSS from the main app origin while keeping
@@ -809,7 +824,6 @@ export const PreviewMode = {
       '<div class="crit-preview-composer-error" hidden></div>',
       '<div class="crit-preview-composer-actions">',
       '  <button type="button" class="btn btn-sm crit-preview-composer-cancel">Cancel</button>',
-      '  <button type="button" class="btn btn-sm btn-primary crit-preview-composer-save">Comment</button>',
       "</div>",
     ].join("")
 
@@ -820,8 +834,18 @@ export const PreviewMode = {
 
     const textarea = el.querySelector(".crit-preview-composer-body")
     const errEl = el.querySelector(".crit-preview-composer-error")
-    const save = () => this.submitComposer(textarea, errEl)
-    el.querySelector(".crit-preview-composer-save").addEventListener("click", save)
+    const submit = (mode) => this.submitComposer(textarea, errEl, mode)
+    const save = () => submit(primaryMode(this.canRespond))
+    // "Comment" for anonymous readers; "Add single comment" + "Start a
+    // response" / "Add to response" for readers who can respond.
+    const buttons = buildSubmitButtons({
+      canRespond: this.canRespond,
+      hasPending: hasPendingComments(this.comments),
+      submit,
+    })
+    // The last button is the primary one; keep its old hook class.
+    buttons[buttons.length - 1].classList.add("crit-preview-composer-save")
+    el.querySelector(".crit-preview-composer-actions").append(...buttons)
     el.querySelector(".crit-preview-composer-cancel").addEventListener("click", () => {
       if (!this.composerSubmitting) this.closeComposer()
     })
@@ -837,7 +861,7 @@ export const PreviewMode = {
     requestAnimationFrame(() => textarea.focus())
   },
 
-  submitComposer(textarea, errEl) {
+  submitComposer(textarea, errEl, mode) {
     if (this.composerSubmitting) return
     const body = (textarea.value || "").trim()
     if (!body) {
@@ -856,14 +880,17 @@ export const PreviewMode = {
     composerButtons.forEach(button => { button.disabled = true })
     errEl.textContent = ""
     errEl.hidden = true
-    this.pushMutation("add_comment", {
+    const payload = {
       body,
       scope: "file",
       file_path: this.htmlFile,
       start_line: 0,
       end_line: 0,
       dom_anchor: anchor,
-    }, {
+    }
+    // Send mode only to readers who can respond (anonymous: old behaviour).
+    if (mode && this.canRespond) payload.mode = mode
+    this.pushMutation("add_comment", payload, {
       onSuccess: () => {
         this.composerSubmitting = false
         if (this.composerEl === submittedComposer) this.closeComposer()
@@ -943,6 +970,7 @@ export const PreviewMode = {
   // on every comment change so the markers stay in sync with the panel.
   afterCommentsChanged() {
     this.renderPanel()
+    syncPrimaryLabels(this.el, hasPendingComments(this.comments))
     if (this.sender && this.sender.isReady()) this.pushPins()
   },
 
