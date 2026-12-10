@@ -11,6 +11,12 @@ defmodule CritWeb.BearerAuth do
     * `crit_…`: a user's CLI token (`Crit.Accounts`). Failure handling is up
       to the plug (hosted `ApiAuth` lets it through as anonymous).
 
+  The `Authorization` header is read by `from_conn/1`, the one parser both
+  plugs use. The scheme is case-insensitive (`bearer`, `BEARER`). Two or more
+  `Authorization` headers, or a header that carries a `crit_sa_` value that
+  does not verify (whatever its scheme), are always a 401: an agent must never
+  end up anonymous because of how it spelled the header.
+
   Failed attempts are counted per IP; past the limit the caller gets a 429.
   """
 
@@ -23,7 +29,75 @@ defmodule CritWeb.BearerAuth do
   @failure_window :timer.minutes(5)
   @failure_limit 30
 
-  @type error :: {:error, :invalid} | {:error, {:service_account, atom()}}
+  @service_prefix "crit_sa_"
+
+  @type error ::
+          {:error, :invalid}
+          | {:error, {:service_account, atom()}}
+          | {:error, :multiple_headers}
+
+  @doc """
+  Reads the `Authorization` header(s) and resolves the bearer token.
+
+    * `:none` — no header, or a non-bearer scheme with no `crit_sa_` value.
+    * `{:ok, scope, token}` — a valid token.
+    * `{:error, :invalid}` — a bad *user* token; the plug decides.
+    * any other error — must be a 401 in every mode.
+  """
+  @spec from_conn(Plug.Conn.t()) :: :none | {:ok, Scope.t(), String.t()} | error()
+  def from_conn(conn) do
+    case get_req_header(conn, "authorization") do
+      [] -> :none
+      [value] -> from_header(value)
+      [_, _ | _] -> {:error, :multiple_headers}
+    end
+  end
+
+  @doc """
+  Returns `{:ok, token}` when the single `Authorization` header uses the
+  bearer scheme (any case), else `:error`. Does not verify the token.
+  """
+  @spec bearer_token(Plug.Conn.t()) :: {:ok, String.t()} | :error
+  def bearer_token(conn) do
+    case get_req_header(conn, "authorization") do
+      [value] -> parse_bearer(value)
+      _ -> :error
+    end
+  end
+
+  defp from_header(value) do
+    case parse_bearer(value) do
+      {:ok, token} ->
+        case resolve(token) do
+          {:ok, scope} -> {:ok, scope, token}
+          {:error, :invalid} -> invalid(value)
+          {:error, _} = error -> error
+        end
+
+      :error ->
+        if String.contains?(value, @service_prefix),
+          do: {:error, {:service_account, :invalid}},
+          else: :none
+    end
+  end
+
+  # A bearer value that is not itself a service token but still carries one
+  # (e.g. "Bearer x crit_sa_…") is treated as a failed service token.
+  defp invalid(value) do
+    if String.contains?(value, @service_prefix),
+      do: {:error, {:service_account, :invalid}},
+      else: {:error, :invalid}
+  end
+
+  defp parse_bearer(value) do
+    case String.split(String.trim(value), ~r/\s+/, parts: 2) do
+      [scheme, token] ->
+        if String.downcase(scheme) == "bearer", do: {:ok, String.trim(token)}, else: :error
+
+      _ ->
+        :error
+    end
+  end
 
   @doc """
   Returns `{:ok, scope}` or an error. `{:error, {:service_account, reason}}`
@@ -99,6 +173,7 @@ defmodule CritWeb.BearerAuth do
   end
 
   defp message({:service_account, reason}), do: message(reason)
+  defp message(:multiple_headers), do: "multiple authorization headers"
   defp message(:revoked), do: "token revoked"
   defp message(:expired), do: "token expired"
   defp message(_), do: "invalid token"

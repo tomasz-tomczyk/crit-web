@@ -82,6 +82,85 @@ defmodule CritWeb.ServiceAccountAuthModesTest do
     end
   end
 
+  # Each way a client might spell the header. None may fall back to anonymous.
+  defp header_forms(token) do
+    [
+      {"Bearer", "Bearer #{token}"},
+      {"lowercase scheme", "bearer #{token}"},
+      {"uppercase scheme", "BEARER #{token}"},
+      {"extra whitespace", "  Bearer \t #{token}  "},
+      {"non-bearer scheme", "Token #{token}"},
+      {"no scheme", token}
+    ]
+  end
+
+  for mode <- [:hosted, :selfhosted_oauth, :selfhosted_no_oauth] do
+    test "a revoked service token in any header form gets 401 on #{mode}", %{
+      bad_tokens: bad_tokens
+    } do
+      put_mode(unquote(mode))
+      {revoked, _} = Enum.find(bad_tokens, fn {_, msg} -> msg == "token revoked" end)
+
+      for {label, header} <- header_forms(revoked) do
+        conn =
+          ip_conn()
+          |> put_req_header("authorization", header)
+          |> post(~p"/api/reviews", %{"files" => @files})
+
+        assert conn.status == 401, "#{label} on /api/reviews got #{conn.status}"
+
+        conn = ip_conn() |> put_req_header("authorization", header) |> get(~p"/api/auth/whoami")
+        assert conn.status == 401, "#{label} on /api/auth/whoami got #{conn.status}"
+      end
+    end
+
+    test "a valid service token with a lowercase or uppercase scheme works on #{mode}", %{
+      sa: sa
+    } do
+      put_mode(unquote(mode))
+      {token, _} = service_account_token_fixture(sa)
+
+      for header <- ["bearer #{token}", "BEARER #{token}", "Bearer  #{token}"] do
+        conn =
+          ip_conn()
+          |> put_req_header("authorization", header)
+          |> post(~p"/api/reviews", %{"files" => @files})
+
+        assert json_response(conn, 201)
+
+        conn = ip_conn() |> put_req_header("authorization", header) |> get(~p"/api/auth/whoami")
+        assert %{"type" => "service_account"} = json_response(conn, 200)
+      end
+    end
+
+    test "two Authorization headers get 401 on #{mode}", %{sa: sa, bad_tokens: bad_tokens} do
+      put_mode(unquote(mode))
+      {valid, _} = service_account_token_fixture(sa)
+      {revoked, _} = Enum.find(bad_tokens, fn {_, msg} -> msg == "token revoked" end)
+
+      pairs = [
+        {valid, valid},
+        {valid, revoked},
+        {revoked, valid},
+        {"crit_not-a-real-user-token", valid}
+      ]
+
+      for {first, second} <- pairs do
+        headers = [{"authorization", "Bearer " <> first}, {"authorization", "Bearer " <> second}]
+
+        conn =
+          ip_conn()
+          |> prepend_req_headers(headers)
+          |> post(~p"/api/reviews", %{"files" => @files})
+
+        assert %{"error" => "multiple authorization headers"} = json_response(conn, 401)
+
+        conn = ip_conn() |> prepend_req_headers(headers) |> get(~p"/api/auth/whoami")
+        assert %{"error" => "multiple authorization headers"} = json_response(conn, 401)
+      end
+    end
+  end
+
   test "a bad user token on hosted still falls through as anonymous" do
     put_mode(:hosted)
 
