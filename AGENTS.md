@@ -182,6 +182,21 @@ Service-account tokens need a scope per action (in brackets); actions without on
 - `GET /api/reviews` (own `/api` scope, not under `/api/auth`) — list the caller's reviews, or an org's with `?org=<slug>`; cursor-paginated via `limit` (≤500) + `after`. A service account [`reviews:read`] lists only its org.
 
 **Test/dev seeding (`/api/...`, compiled out of prod):** `seed-comment`, `seed-reply`, `seed-resolve`, `test/seed-user`, `test/seed-org`; `GET /test/login-as/:user_id` (browser session).
+
+Service accounts, responses and webhooks (`CritWeb.SeedController` + `Crit.TestSeeds`, both compiled only in dev/test; `test/crit_web/seed_routes_compiled_out_test.exs` checks it). The Playwright suite and the crit CLI suite call them, so the shapes are a contract (`test/crit_web/controllers/seed_controller_test.exs`). Errors are `{error: "<reason>"}` with 404 (`not_found`, `org_not_found`, `user_not_found`) or 422 (`author_required`, `state_not_allowed`, `invalid_state`, `cannot_respond`, `invalid_expiry`, `validation_failed` + `details`).
+
+- `POST /test/seed-org-member` `{org_slug, user_id, role?: "member"|"admin"}` → `{organization_id, org_slug, user_id, role}`
+- `POST /test/seed-service-account` `{org_slug, service_account_id?, name?, scopes?: [..] (default all), expires?: days | "never" | ISO date/datetime (past allowed), token_name?, webhook_url?}` → `{service_account_id, name, display_name: "<name>[bot]", org_slug, token: "crit_sa_…", token_id, scopes, expires_at, webhook_url, webhook_secret: "whsec_…" | null}`. With `service_account_id`, issues another token for that account. `webhook_url` goes through the SSRF guard.
+- `POST /test/seed-expire-token` `{token_id, expires_at?}` (default a minute ago) → `{token_id, expires_at}`; `POST /test/seed-revoke-token` `{token_id}` → `{token_id, revoked_at}`
+- `POST /reviews/:token/seed-response` `{user_id | service_account_id, state?: "commented" (default) | "approved" | "changes_requested", body?, comments?: [{body, file?, start_line?, end_line?, scope?}], pending?: false, review_round?}` → `{response: <GET /responses entry> | null, comments: [<GET /comments entry>]}`. Writes `comments` as drafts, then submits the response (publishing them) unless `pending: true`. The normal rules apply (D4, D5, comment policy). `review_round` moves the response to another round afterwards.
+- `POST /test/seed-run-webhook-jobs` → `{jobs}`: scheduled and retryable `webhooks` jobs become due now (skips the backoff)
+- `POST /test/seed-webhook-failing-since` `{service_account_id, days_ago? | at?: ISO | null}` → `{service_account_id, webhook_failing_since}`
+- `POST /test/seed-webhook-dns` `{host, lookups: [["ip", ..], ..]}`: stub resolver answers, one list per lookup, the last repeats
+- `POST /test/seed-webhook-config` `{allow_private_hosts: bool}` → `{allow_private_hosts, previous}` (server-wide; restore it)
+- `GET /test/webhook-deliveries?service_account_id=` → `{webhook_disabled_at, webhook_failing_since, deliveries: [{id, event, status, attempts, last_status_code, last_error, delivered_at, payload, inserted_at}]}` (newest first)
+- `POST /test/seed-notifications` `{enabled: bool}` → `{enabled, previous}`; `GET /reviews/:token/test-notifications` → `[{id, recipient_user_id, status, comment_ids}]`
+
+The e2e server (`playwright.config.ts`) starts with `WEBHOOK_ALLOW_PRIVATE_HOSTS=true` and `WEBHOOK_DNS_STUB="hook.test=127.0.0.1;rebind.test=93.184.216.34|169.254.169.254"`. The security server shares its database and sets `E2E_WEBHOOKS_QUEUE=false`, so deliveries run only on the main server.
 </important>
 
 <important if="you are modifying CSS in app.css or working on a page's styling">
