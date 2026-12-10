@@ -27,6 +27,31 @@ export async function fetchComments(msg) {
   return await readResponse(resp);
 }
 
+// GET /api/reviews/:token/responses — the review's responses, oldest first,
+// same JSON as the direct endpoint. A 404 (older server) rejects like any
+// other error; the CLI treats it as "no responses".
+export async function fetchResponses(msg) {
+  return await getJson(msg, '/responses');
+}
+
+// GET /api/reviews/:token/status — what `crit fetch --wait` polls. The relay
+// has no ETag channel, so it always returns the full body.
+export async function fetchStatus(msg) {
+  return await getJson(msg, '/status');
+}
+
+async function getJson(msg, suffix) {
+  if (!msg.token) throw new Error('missing token');
+  const resp = await fetch(
+    '/api/reviews/' + encodeURIComponent(msg.token) + suffix,
+    {
+      method: 'GET',
+      credentials: 'same-origin',
+    }
+  );
+  return await readResponse(resp);
+}
+
 export async function sharePolicy() {
   const resp = await fetch('/api/share-policy', {
     method: 'GET',

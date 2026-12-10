@@ -24,6 +24,8 @@ import * as handlers from './handlers.js';
 window.__handlers = {
   share: handlers.share,
   fetch: handlers.fetchComments,
+  fetchResponses: handlers.fetchResponses,
+  fetchStatus: handlers.fetchStatus,
   sharePolicy: handlers.sharePolicy,
   upsert: handlers.upsert,
   unpublish: handlers.unpublish,
