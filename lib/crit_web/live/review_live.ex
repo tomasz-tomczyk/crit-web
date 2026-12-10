@@ -31,7 +31,9 @@ defmodule CritWeb.ReviewLive do
   end
 
   defp mount_review(token, socket, %Scope{} = scope, auth_required) do
-    case Reviews.get_by_token(token) do
+    # Loads the comments this reader may see: published ones plus their own
+    # drafts (Reviews.visible_comments/2).
+    case Reviews.get_by_token(token, scope) do
       nil ->
         raise CritWeb.NotFoundError
 
@@ -82,6 +84,9 @@ defmodule CritWeb.ReviewLive do
               display_name: display_name,
               files: files_data,
               can_comment: can_comment?(scope, review),
+              can_respond: Reviews.can_respond?(scope),
+              responses:
+                review |> Reviews.list_responses() |> Enum.map(&Reviews.serialize_response/1),
               is_admin: Crit.Authorization.admin?(scope),
               review_type: to_string(review.review_type),
               review_round: review.review_round
@@ -150,6 +155,8 @@ defmodule CritWeb.ReviewLive do
          |> assign(:comment_policy, review.comment_policy)
          |> assign(:share_policy, Settings.share_policy())
          |> assign(:can_comment?, can_comment?(scope, review))
+         |> assign(:response_states, Reviews.allowed_response_states(scope, review))
+         |> assign(:draft_count, Enum.count(review.comments, & &1.pending))
          |> assign(:current_path, ~p"/r/#{review.token}"), layout: {CritWeb.Layouts, :review}}
     end
   end
@@ -304,11 +311,26 @@ defmodule CritWeb.ReviewLive do
 
     opts = [file_path: file_path, rendered_round: rendered_round(params["review_round"])]
 
-    case Reviews.create_comment(scope, review, attrs, opts) do
+    case create_comment_for_mode(params["mode"], scope, review, attrs, opts) do
+      # A draft goes to its author only. Every other reader learns about it
+      # when the response is submitted.
+      {:ok, %{pending: true} = comment} ->
+        payload = %{comment: Reviews.serialize_comment(comment)}
+
+        {:reply, %{ok: true},
+         socket
+         |> push_event("comment_added", payload)
+         |> update(:draft_count, &(&1 + 1))}
+
       {:ok, comment} ->
         payload = %{comment: Reviews.serialize_comment(comment)}
         socket = push_event(socket, "comment_added", payload)
         broadcast_from_review(socket, {:comment_added, payload})
+        {:reply, %{ok: true}, socket}
+
+      # "Add single comment": the response_submitted broadcast carries the
+      # comment to every reader, this one included.
+      {:ok, _comment, _response} ->
         {:reply, %{ok: true}, socket}
 
       # The hook shows the text as a toast and keeps the draft, so no flash.
@@ -316,9 +338,34 @@ defmodule CritWeb.ReviewLive do
         {:reply, %{ok: false, code: "stale_round", error: @stale_round_message},
          assign(socket, :newer_round?, true)}
 
+      {:error, :cannot_respond} ->
+        message = "Sign in to start a response."
+        {:reply, %{ok: false, error: message}, put_flash(socket, :error, message)}
+
       {:error, _changeset} ->
         message = "Failed to save comment."
         {:reply, %{ok: false, error: message}, put_flash(socket, :error, message)}
+    end
+  end
+
+  @impl true
+  def handle_event("submit_response", params, socket) do
+    %{review: review, current_scope: scope} = socket.assigns
+
+    case Reviews.submit_response(scope, review, %{
+           "state" => params["state"],
+           "body" => params["body"]
+         }) do
+      # The response_submitted broadcast updates this page like any other.
+      {:ok, _response} ->
+        {:noreply,
+         socket
+         |> assign(:draft_count, 0)
+         |> push_event("response_dialog_close", %{})
+         |> put_flash(:info, "Response submitted.")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, response_error_message(reason))}
     end
   end
 
@@ -335,7 +382,7 @@ defmodule CritWeb.ReviewLive do
         }
 
         socket = push_event(socket, "comment_updated", payload)
-        broadcast_from_review(socket, {:comment_updated, payload})
+        unless comment.pending, do: broadcast_from_review(socket, {:comment_updated, payload})
         {:reply, %{ok: true}, socket}
 
       {:error, :unauthorized} ->
@@ -353,6 +400,12 @@ defmodule CritWeb.ReviewLive do
     %{current_scope: scope} = socket.assigns
 
     case Reviews.delete_comment(scope, id) do
+      {:ok, %{pending: true}} ->
+        {:reply, %{ok: true},
+         socket
+         |> push_event("comment_deleted", %{id: id})
+         |> update(:draft_count, &max(&1 - 1, 0))}
+
       {:ok, _} ->
         payload = %{id: id}
         socket = push_event(socket, "comment_deleted", payload)
@@ -403,7 +456,8 @@ defmodule CritWeb.ReviewLive do
       {:ok, reply} ->
         payload = %{parent_id: comment_id, reply: Reviews.serialize_reply(reply)}
         socket = push_event(socket, "reply_added", payload)
-        broadcast_from_review(socket, {:reply_added, payload})
+        # A reply in a draft thread stays with the draft's author.
+        unless reply.parent.pending, do: broadcast_from_review(socket, {:reply_added, payload})
         {:reply, %{ok: true}, socket}
 
       {:error, _} ->
@@ -462,7 +516,7 @@ defmodule CritWeb.ReviewLive do
       {:ok, comment} ->
         payload = %{id: comment.id, resolved: comment.resolved}
         socket = push_event(socket, "comment_resolved", payload)
-        broadcast_from_review(socket, {:comment_resolved, payload})
+        unless comment.pending, do: broadcast_from_review(socket, {:comment_resolved, payload})
         {:reply, %{ok: true}, socket}
 
       {:error, :unauthorized} ->
@@ -483,11 +537,35 @@ defmodule CritWeb.ReviewLive do
   def handle_info({:comment_added, %{comment: comment} = payload}, socket) do
     %{demo?: demo?, current_scope: scope} = socket.assigns
 
-    if demo? and comment.author_identity not in ["imported", scope.identity] do
-      {:noreply, socket}
-    else
-      {:noreply, push_event(socket, "comment_added", payload)}
+    cond do
+      # Drafts are never broadcast; this guards against a sender that does.
+      Map.get(comment, :pending, false) ->
+        {:noreply, socket}
+
+      demo? and comment.author_identity not in ["imported", scope.identity] ->
+        {:noreply, socket}
+
+      true ->
+        {:noreply, push_event(socket, "comment_added", payload)}
     end
+  end
+
+  @impl true
+  def handle_info({:response_submitted, payload}, socket) do
+    {:noreply, push_event(socket, "response_submitted", payload)}
+  end
+
+  @impl true
+  def handle_info(:comments_changed, socket) do
+    %{demo?: demo?, current_scope: scope, review: review} = socket.assigns
+
+    comments =
+      review
+      |> Reviews.list_comments(scope)
+      |> filter_demo_comments(demo?, scope.identity, Scope.user_id(scope))
+      |> serialize_comments()
+
+    {:noreply, push_event(socket, "comments_full_sync", %{comments: comments})}
   end
 
   @impl true
@@ -524,16 +602,6 @@ defmodule CritWeb.ReviewLive do
   @impl true
   def handle_info({:reply_deleted, payload}, socket) do
     {:noreply, push_event(socket, "reply_deleted", payload)}
-  end
-
-  @impl true
-  def handle_info({:comments_full_sync, comments}, socket) do
-    %{demo?: demo?, current_scope: scope} = socket.assigns
-
-    filtered =
-      filter_demo_serialized_comments(comments, demo?, scope.identity, Scope.user_id(scope))
-
-    {:noreply, push_event(socket, "comments_full_sync", %{comments: filtered})}
   end
 
   @impl true
@@ -585,14 +653,35 @@ defmodule CritWeb.ReviewLive do
     Phoenix.PubSub.broadcast_from(@pubsub, self(), "review:#{token}", message)
   end
 
-  defp broadcast_full_sync(%{token: token} = review) do
-    comments = Reviews.list_comments(review) |> serialize_comments()
-    Phoenix.PubSub.broadcast(@pubsub, "review:#{token}", {:comments_full_sync, comments})
+  # Each page reloads the comments its own reader may see: a single list for
+  # everyone would carry one reader's drafts to the others.
+  defp broadcast_full_sync(%{token: token}) do
+    Phoenix.PubSub.broadcast(@pubsub, "review:#{token}", :comments_changed)
   end
 
   defp serialize_comments(comments) do
     Enum.map(comments, &Reviews.serialize_comment/1)
   end
+
+  # `mode` comes from the comment form: "pending" saves a draft, "single"
+  # posts the comment as a one-comment `commented` response. Without it (the
+  # form of a reader who can't respond) the comment is posted on its own.
+  defp create_comment_for_mode("pending", scope, review, attrs, opts),
+    do: Reviews.create_comment(scope, review, attrs, Keyword.put(opts, :pending, true))
+
+  defp create_comment_for_mode("single", scope, review, attrs, opts),
+    do: Reviews.add_single_comment(scope, review, attrs, opts)
+
+  defp create_comment_for_mode(_mode, scope, review, attrs, opts),
+    do: Reviews.create_comment(scope, review, attrs, opts)
+
+  defp response_error_message(:cannot_respond), do: "Sign in to submit a response."
+
+  defp response_error_message(:state_not_allowed),
+    do: "You can only comment on your own review."
+
+  defp response_error_message(:invalid_state), do: "Pick Comment, Approve or Request changes."
+  defp response_error_message(_), do: "Could not submit the response."
 
   defp filter_demo_comments(comments, false, _identity, _user_id), do: comments
 
@@ -609,19 +698,6 @@ defmodule CritWeb.ReviewLive do
         end
 
       %{c | replies: filtered_replies}
-    end)
-  end
-
-  # Filters already-serialized comment maps (atom keys) for demo mode full sync.
-  defp filter_demo_serialized_comments(comments, false, _identity, _user_id), do: comments
-
-  defp filter_demo_serialized_comments(comments, true, identity, user_id) do
-    keep? = fn c -> demo_visible?(c, identity, user_id) end
-
-    comments
-    |> Enum.filter(keep?)
-    |> Enum.map(fn c ->
-      %{c | replies: Enum.filter(c.replies, keep?)}
     end)
   end
 
@@ -653,6 +729,18 @@ defmodule CritWeb.ReviewLive do
   defp flash_for_policy(:open), do: "Comments are now open to everyone."
   defp flash_for_policy(:logged_in_only), do: "Only signed-in users can comment now."
   defp flash_for_policy(:disallowed), do: "New comments are turned off for this review."
+
+  @doc false
+  def response_state_label(:commented), do: "Comment"
+  def response_state_label(:approved), do: "Approve"
+  def response_state_label(:changes_requested), do: "Request changes"
+
+  @doc false
+  def response_state_hint(:commented), do: "Submit general feedback without explicit approval."
+  def response_state_hint(:approved), do: "Give your approval."
+
+  def response_state_hint(:changes_requested),
+    do: "Feedback that must be addressed before approval."
 
   @doc false
   def comment_policy_icon(:open), do: "hero-chat-bubble-left-right"
