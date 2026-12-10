@@ -39,4 +39,30 @@ defmodule Crit.DisplayNameTest do
       assert result == String.duplicate("x", 40)
     end
   end
+
+  describe "the [bot] suffix" do
+    test "is reserved for service accounts, in any case and with trailing spaces" do
+      for name <- ["helper[bot]", "Helper[BOT]", "x [Bot]", "helper[bot]   ", "  [bot]"] do
+        assert DisplayName.parse(name) == {:error, :reserved}, name
+        assert DisplayName.normalize(name) == nil, name
+        assert DisplayName.reserved?(name), name
+      end
+    end
+
+    test "only counts at the end of the name" do
+      assert DisplayName.parse("[bot] fan") == {:ok, "[bot] fan"}
+      assert DisplayName.parse("robot") == {:ok, "robot"}
+      refute DisplayName.reserved?(nil)
+    end
+
+    test "is checked after truncation, so a long name can't hide it" do
+      name = String.duplicate("a", 35) <> "[bot]"
+      assert DisplayName.parse(name) == {:error, :reserved}
+    end
+
+    test "parse/1 reports blank names" do
+      assert DisplayName.parse("  ") == {:error, :blank}
+      assert DisplayName.parse(nil) == {:error, :blank}
+    end
+  end
 end

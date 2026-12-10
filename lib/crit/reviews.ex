@@ -4,6 +4,7 @@ defmodule Crit.Reviews do
   import Ecto.Query
 
   alias Crit.{
+    DisplayName,
     Repo,
     Review,
     Comment,
@@ -486,7 +487,7 @@ defmodule Crit.Reviews do
           files_attrs,
           comments_attrs,
           review_comments_attrs,
-          user_id,
+          scope,
           total_bytes,
           total_lines
         )
@@ -615,7 +616,7 @@ defmodule Crit.Reviews do
          files_attrs,
          comments_attrs,
          review_comments_attrs,
-         user_id,
+         %Scope{} = actor,
          total_bytes,
          total_lines
        ) do
@@ -631,13 +632,13 @@ defmodule Crit.Reviews do
       end
     end)
     |> Ecto.Multi.run(:comments, fn _repo, %{review: review} ->
-      case insert_imported_comments(review, comments_attrs, user_id) do
+      case insert_imported_comments(review, comments_attrs, actor) do
         :ok -> {:ok, :ok}
         error -> error
       end
     end)
     |> Ecto.Multi.run(:review_comments, fn _repo, %{review: review} ->
-      case insert_imported_comments(review, review_comments_attrs, user_id) do
+      case insert_imported_comments(review, review_comments_attrs, actor) do
         :ok -> {:ok, :ok}
         error -> error
       end
@@ -681,8 +682,6 @@ defmodule Crit.Reviews do
   not update this review (see `check_token_actor/2`).
   """
   def upsert_review(%Scope{} = scope, token, delete_token, payload) do
-    user_id = Scope.user_id(scope)
-
     with {:ok, review} <- fetch_review_for_update(token, delete_token),
          :ok <- check_token_actor(scope, review) do
       files = payload["files"] || []
@@ -722,7 +721,7 @@ defmodule Crit.Reviews do
           lock_round_for_bump(repo, review)
         end)
         |> Ecto.Multi.run(:comments, fn _repo, _changes ->
-          case apply_comment_payload(review, payload, files, user_id) do
+          case apply_comment_payload(review, payload, files, scope) do
             :ok -> {:ok, :ok}
             {:error, _} = error -> error
           end
@@ -754,7 +753,7 @@ defmodule Crit.Reviews do
 
         multi =
           Ecto.Multi.run(multi, :comments, fn _repo, _changes ->
-            case apply_comment_payload(review, payload, files, user_id) do
+            case apply_comment_payload(review, payload, files, scope) do
               :ok -> {:ok, :ok}
               {:error, _} = error -> error
             end
@@ -894,9 +893,9 @@ defmodule Crit.Reviews do
 
   # Missing `comments` keeps the stored rows. A content change then slides
   # line comments onto the new file. A present list, including [], replaces.
-  defp apply_comment_payload(review, payload, files, user_id) do
+  defp apply_comment_payload(review, payload, files, %Scope{} = actor) do
     if is_list(payload["comments"]) do
-      replace_comments(review, payload["comments"], user_id, files)
+      replace_comments(review, payload["comments"], actor, files)
     else
       carry_stored_comments(review, files)
     end
@@ -1084,7 +1083,7 @@ defmodule Crit.Reviews do
   # so we can preserve their server-verified `user_id` on roundtrip. Without
   # this carry-forward, every re-share would strip attribution from comments
   # authored by other users.
-  defp replace_comments(review, new_comments, current_user_id, new_files) do
+  defp replace_comments(review, new_comments, %Scope{} = actor, new_files) do
     files_by_path = Map.new(new_files, fn file -> {file["path"], file["content"] || ""} end)
 
     existing_by_external_id =
@@ -1112,9 +1111,7 @@ defmodule Crit.Reviews do
       external_id = attrs["external_id"]
 
       existing = external_id && Map.get(existing_by_external_id, external_id)
-
-      {resolved_user_id, resolved_identity, resolved_display_name} =
-        resolve_attribution(existing, attrs, current_user_id)
+      author = resolve_attribution(existing, attrs, actor)
 
       anchor = replacement_anchor(attrs, existing, scope, files_by_path)
 
@@ -1128,7 +1125,6 @@ defmodule Crit.Reviews do
         "quote_offset" => attrs["quote_offset"],
         "anchor" => anchor,
         "drifted" => replacement_drifted(attrs, existing, scope, anchor, files_by_path),
-        "author_display_name" => resolved_display_name,
         "review_round" => attrs["review_round"] || 1,
         "resolved" => attrs["resolved"] || false,
         "resolved_round" => attrs["resolved_round"],
@@ -1137,15 +1133,14 @@ defmodule Crit.Reviews do
         "dom_anchor" => attrs["dom_anchor"] || (existing && existing.dom_anchor)
       })
       |> Ecto.Changeset.put_change(:review_id, review.id)
-      |> Ecto.Changeset.put_change(:author_identity, resolved_identity)
-      |> Ecto.Changeset.put_change(:user_id, resolved_user_id)
+      |> put_author(author)
       |> Repo.insert()
       |> case do
         {:ok, comment} ->
           case insert_replies(
                  comment,
                  replies_attrs,
-                 current_user_id,
+                 actor,
                  existing_replies_by_external_id
                ) do
             :ok -> {:cont, :ok}
@@ -1158,20 +1153,26 @@ defmodule Crit.Reviews do
     end)
   end
 
-  # Decide (user_id, author_identity, author_display_name) for a comment
-  # arriving via the share API.
+  # Decide the author of a comment arriving via the share API: a map of
+  # user_id, service_account_id, author_identity and author_display_name.
   #
-  # An existing row matched by external_id wins outright: if it already has a
-  # verified user_id, preserve it. The current sharer (whether authed or not)
-  # cannot rewrite attribution on a comment authored by someone else — that's
-  # how foreign comments roundtrip safely through `crit fetch`/re-share.
+  # An existing row matched by external_id wins outright when it has a
+  # verified author (a user or a service account): the current sharer cannot
+  # rewrite attribution on a comment written by someone else. That's how
+  # foreign comments roundtrip safely through `crit fetch`/re-share, and how a
+  # service account's comments keep their badge across re-shares.
+  #
+  # A service-account sharer owns every new comment in its payload. Its name
+  # is always "<name>[bot]" from the service account record; the payload's
+  # author name and user_id are ignored, so a bot can't pose as a person. An
+  # existing unverified row (anonymous or imported) keeps what it had.
   #
   # Otherwise, the only attribution the server trusts is the bearer token.
   # The payload's per-comment user_id is treated as intent only:
   #   * empty → anonymous (NULL), even when the request is authenticated.
   #     Lets users who logged in mid-flow share earlier anonymous comments
   #     without retroactively claiming them.
-  #   * matches current_user_id → write the verified id.
+  #   * matches the bearer user's id → write the verified id.
   #   * any other value → treated as a spoof attempt; we have no row to
   #     roundtrip-match against (the first clause would have caught it),
   #     so we drop to NULL.
@@ -1179,28 +1180,56 @@ defmodule Crit.Reviews do
   # Anonymous requests always end up with NULL user_id and the legacy
   # "imported" sentinel in author_identity (kept as a back-compat contract
   # for the Go CLI on unauthenticated shares).
-  defp resolve_attribution(%Comment{user_id: existing_uid} = existing, _attrs, _current_user_id)
-       when not is_nil(existing_uid) do
-    {existing_uid, nil, existing.author_display_name}
-  end
+  defp resolve_attribution(%Comment{user_id: uid} = existing, _attrs, _actor)
+       when not is_nil(uid),
+       do: author(user_id: uid, display_name: existing.author_display_name)
 
-  defp resolve_attribution(_existing, attrs, current_user_id) do
+  defp resolve_attribution(%Comment{service_account_id: sa_id} = existing, _attrs, _actor)
+       when not is_nil(sa_id),
+       do: author(service_account_id: sa_id, display_name: existing.author_display_name)
+
+  defp resolve_attribution(
+         %Comment{} = existing,
+         _attrs,
+         %Scope{service_account: %ServiceAccount{}}
+       ),
+       do: author(identity: existing.author_identity, display_name: existing.author_display_name)
+
+  defp resolve_attribution(
+         nil,
+         _attrs,
+         %Scope{service_account: %ServiceAccount{id: sa_id}} = actor
+       ),
+       do: author(service_account_id: sa_id, display_name: actor.display_name)
+
+  defp resolve_attribution(_existing, attrs, %Scope{} = actor) do
+    current_user_id = Scope.user_id(actor)
     display_name = attrs["author_display_name"] || attrs["author"]
     payload_user_id = attrs["user_id"]
 
-    cond do
-      current_user_id && blank?(payload_user_id) ->
-        {nil, "imported", display_name}
+    if current_user_id && !blank?(payload_user_id) && payload_user_id == current_user_id,
+      do: author(user_id: current_user_id, display_name: display_name),
+      else: author(identity: "imported", display_name: display_name)
+  end
 
-      current_user_id && payload_user_id == current_user_id ->
-        {current_user_id, nil, display_name}
+  defp author(fields) do
+    %{
+      user_id: fields[:user_id],
+      service_account_id: fields[:service_account_id],
+      author_identity: fields[:identity],
+      author_display_name: fields[:display_name]
+    }
+  end
 
-      current_user_id ->
-        {nil, "imported", display_name}
-
-      true ->
-        {nil, "imported", display_name}
-    end
+  # The display name is put after the changeset's casts on purpose: a
+  # service account's "<name>[bot]" comes from the server, not the payload.
+  defp put_author(changeset, author) do
+    changeset
+    |> Ecto.Changeset.put_change(:user_id, author.user_id)
+    |> Ecto.Changeset.put_change(:service_account_id, author.service_account_id)
+    |> Ecto.Changeset.put_change(:author_identity, author.author_identity)
+    |> Ecto.Changeset.put_change(:author_display_name, author.author_display_name)
+    |> Ecto.Changeset.validate_length(:author_display_name, max: 40)
   end
 
   defp blank?(nil), do: true
@@ -1239,7 +1268,7 @@ defmodule Crit.Reviews do
   # collapse to:
   #   * Authenticated → write current_user_id, clear author_identity.
   #   * Anonymous → write "imported" sentinel into author_identity, NULL user_id.
-  defp insert_imported_comments(review, comments_attrs, current_user_id) do
+  defp insert_imported_comments(review, comments_attrs, %Scope{} = actor) do
     Enum.reduce_while(comments_attrs, :ok, fn attrs, :ok ->
       replies_attrs = attrs["replies"] || []
       scope = attrs["scope"] || infer_scope(attrs)
@@ -1247,21 +1276,18 @@ defmodule Crit.Reviews do
       # Initial-share path has no existing-by-external_id rows to carry forward,
       # but rules #5/#6/#8 still apply per-comment. Delegate to resolve_attribution
       # with `nil` existing so per-payload `user_id` intent is honored.
-      {resolved_user_id, resolved_identity, resolved_display_name} =
-        resolve_attribution(nil, attrs, current_user_id)
+      author = resolve_attribution(nil, attrs, actor)
 
       %Comment{}
       |> Comment.create_changeset(Map.put(attrs, "scope", scope))
       |> Ecto.Changeset.put_change(:review_id, review.id)
-      |> Ecto.Changeset.put_change(:author_identity, resolved_identity)
-      |> Ecto.Changeset.put_change(:user_id, resolved_user_id)
       |> Ecto.Changeset.put_change(:file_path, attrs["file"])
       |> Ecto.Changeset.put_change(:resolved, attrs["resolved"] == true)
-      |> Ecto.Changeset.put_change(:author_display_name, resolved_display_name)
+      |> put_author(author)
       |> Repo.insert()
       |> case do
         {:ok, comment} ->
-          case insert_replies(comment, replies_attrs, current_user_id) do
+          case insert_replies(comment, replies_attrs, actor) do
             :ok -> {:cont, :ok}
             error -> {:halt, error}
           end
@@ -1283,26 +1309,23 @@ defmodule Crit.Reviews do
     end
   end
 
-  defp insert_replies(comment, replies_attrs, current_user_id),
-    do: insert_replies(comment, replies_attrs, current_user_id, %{})
+  defp insert_replies(comment, replies_attrs, actor),
+    do: insert_replies(comment, replies_attrs, actor, %{})
 
-  defp insert_replies(_comment, [], _current_user_id, _existing_by_external_id), do: :ok
+  defp insert_replies(_comment, [], _actor, _existing_by_external_id), do: :ok
 
-  defp insert_replies(comment, replies_attrs, current_user_id, existing_by_external_id) do
+  defp insert_replies(comment, replies_attrs, %Scope{} = actor, existing_by_external_id) do
     Enum.reduce_while(replies_attrs, :ok, fn attrs, :ok ->
       external_id = attrs["external_id"]
       existing = external_id && Map.get(existing_by_external_id, external_id)
 
-      {resolved_user_id, resolved_identity, resolved_display_name} =
-        resolve_attribution(existing, attrs, current_user_id)
+      author = resolve_attribution(existing, attrs, actor)
 
       %Comment{}
       |> Comment.reply_changeset(attrs)
       |> Ecto.Changeset.put_change(:parent_id, comment.id)
       |> Ecto.Changeset.put_change(:review_id, comment.review_id)
-      |> Ecto.Changeset.put_change(:author_identity, resolved_identity)
-      |> Ecto.Changeset.put_change(:user_id, resolved_user_id)
-      |> Ecto.Changeset.put_change(:author_display_name, resolved_display_name)
+      |> put_author(author)
       |> Ecto.Changeset.put_change(:external_id, external_id)
       |> Repo.insert()
       |> case do
@@ -1731,7 +1754,10 @@ defmodule Crit.Reviews do
       |> join(:left, [r, _cc, _fc, _fp, _u], o in Crit.Organizations.Organization,
         on: o.id == r.organization_id
       )
-      |> select([r, cc, fc, fp, u, o], %{
+      |> join(:left, [r, _cc, _fc, _fp, _u, _o], sa in ServiceAccount,
+        on: sa.id == r.service_account_id
+      )
+      |> select([r, cc, fc, fp, u, o, sa], %{
         id: r.id,
         token: r.token,
         inserted_at: r.inserted_at,
@@ -1748,7 +1774,9 @@ defmodule Crit.Reviews do
         first_file_path: fp.file_path,
         author_name: u.name,
         author_email: u.email,
-        author_avatar_url: u.avatar_url
+        author_avatar_url: u.avatar_url,
+        service_account_id: r.service_account_id,
+        service_account_name: sa.name
       })
 
     apply_review_filter(base, filter)
@@ -2032,6 +2060,20 @@ defmodule Crit.Reviews do
   end
 
   @doc """
+  The author name to show for a review summary (see `list_reviews_page/2` and
+  the `*_with_counts` lists): `"<name>[bot]"` for a service account's review,
+  else the user's name (nil when unknown).
+  """
+  def summary_author_name(%{service_account_name: name}) when is_binary(name),
+    do: name <> DisplayName.bot_suffix()
+
+  def summary_author_name(%{author_name: name}), do: name
+
+  @doc "True when a review summary was created by a service account."
+  def summary_by_service_account?(%{service_account_id: id}), do: not is_nil(id)
+  def summary_by_service_account?(_), do: false
+
+  @doc """
   Serialize a comment to the API JSON shape.
 
   `author_display_name` is resolved: when `user_id` is set and the `:user`
@@ -2059,6 +2101,7 @@ defmodule Crit.Reviews do
       scope: c.scope || "line",
       author_identity: c.author_identity,
       author_display_name: resolve_display_name(c),
+      author_type: Comment.author_type(c),
       user_id: c.user_id,
       review_round: c.review_round,
       file_path: c.file_path,
@@ -2079,6 +2122,7 @@ defmodule Crit.Reviews do
       body: r.body,
       author_identity: r.author_identity,
       author_display_name: resolve_display_name(r),
+      author_type: Comment.author_type(r),
       user_id: r.user_id,
       created_at: DateTime.to_iso8601(r.inserted_at)
     }

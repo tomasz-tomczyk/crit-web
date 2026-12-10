@@ -2,11 +2,14 @@ defmodule CritWeb.ReviewController do
   use CritWeb, :controller
 
   def set_name(conn, %{"name" => name}) do
-    case Crit.DisplayName.normalize(name) do
-      nil ->
+    case Crit.DisplayName.parse(name) do
+      {:error, :blank} ->
         conn |> put_status(422) |> json(%{error: "name cannot be blank"})
 
-      name ->
+      {:error, :reserved} ->
+        conn |> put_status(422) |> json(%{error: "names ending in [bot] are reserved"})
+
+      {:ok, name} ->
         scope = conn.assigns.current_scope
 
         conn =

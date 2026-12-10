@@ -139,6 +139,7 @@ defmodule Crit.Output do
       drifted: c.drifted,
       scope: c.scope || "line",
       author: c.author_display_name,
+      author_type: Comment.author_type(c),
       dom_anchor: c.dom_anchor,
       review_round: c.review_round,
       resolved: c.resolved,
@@ -152,6 +153,7 @@ defmodule Crit.Output do
             id: r.id,
             body: r.body,
             author: r.author_display_name,
+            author_type: Comment.author_type(r),
             created_at: DateTime.to_iso8601(r.inserted_at)
           }
         end)

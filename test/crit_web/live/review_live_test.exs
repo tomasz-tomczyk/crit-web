@@ -672,6 +672,7 @@ defmodule CritWeb.ReviewLiveTest do
           :scope,
           :author_identity,
           :author_display_name,
+          :author_type,
           :user_id,
           :review_round,
           :file_path,

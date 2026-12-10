@@ -124,4 +124,12 @@ defmodule Crit.Comment do
     kb = div(max, 1024)
     validate_length(changeset, :body, max: max, message: "must be at most #{kb} KB")
   end
+
+  @doc """
+  Who wrote the comment: `"service_account"`, `"user"` or `"identity"`
+  (an anonymous visitor or an imported comment).
+  """
+  def author_type(%__MODULE__{service_account_id: id}) when not is_nil(id), do: "service_account"
+  def author_type(%__MODULE__{user_id: id}) when not is_nil(id), do: "user"
+  def author_type(%__MODULE__{}), do: "identity"
 end
