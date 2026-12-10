@@ -75,8 +75,12 @@ test.describe("Reply Editing", () => {
 
     // Click Save
     await reply.locator(".reply-edit-actions .btn-primary").click();
+    // The text changes only when the server answers (reply_updated). Wait
+    // for it: a reload before then can cancel the save (long-poll sends it
+    // as an HTTP request).
+    await expect(reply.locator(".reply-body").filter({ hasText: "Updated reply text" })).toBeVisible();
 
-    // Reload the page to confirm persistence (the reply_updated event saves to DB)
+    // Reload the page to confirm persistence
     await loadReview(page, token);
     await waitForCommentCard(page, "Parent for edit test");
 
@@ -127,6 +131,8 @@ test.describe("Reply Editing", () => {
     await textarea.clear();
     await textarea.fill("Shortcut edited reply");
     await textarea.press("Control+Enter");
+    // Wait for the server's answer before reloading (see above).
+    await expect(reply.locator(".reply-body").filter({ hasText: "Shortcut edited reply" })).toBeVisible();
 
     // Reload to confirm persistence
     await loadReview(page, token);

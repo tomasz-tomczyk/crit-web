@@ -4827,6 +4827,12 @@ function editReply(commentId, reply, ctx) {
     if (!newBody || saveBtn.disabled) return
     saveBtn.disabled = true
     pushCommentMutation(ctx, "edit_reply", { id: reply.id, body: newBody }, {
+      // reply_updated only patches a rendered .reply-body, and the editor
+      // replaced it: close the editor here, as Cancel does.
+      onSuccess: () => {
+        reply.body = newBody
+        render(ctx)
+      },
       onError: () => { saveBtn.disabled = false },
     })
   })
