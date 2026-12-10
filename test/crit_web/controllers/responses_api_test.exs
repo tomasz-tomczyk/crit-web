@@ -421,8 +421,10 @@ defmodule CritWeb.ResponsesApiTest do
       }
     end
 
-    defp share_comment do
+    # The sharer's own comment: the CLI sends its user_id.
+    defp share_comment(user) do
       %{
+        "user_id" => user.id,
         "external_id" => "c_1",
         "file" => "plan.md",
         "start_line" => 3,
@@ -437,7 +439,7 @@ defmodule CritWeb.ResponsesApiTest do
         |> user_conn()
         |> post(~p"/api/reviews", %{
           files: @files,
-          comments: [share_comment()],
+          comments: [share_comment(ctx.reviewer)],
           responses: [local_response("approved")]
         })
         |> json_response(201)
