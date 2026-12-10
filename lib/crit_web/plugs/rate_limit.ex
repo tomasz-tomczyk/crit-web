@@ -60,9 +60,9 @@ defmodule CritWeb.Plugs.RateLimit do
   end
 
   defp caller_key(conn) do
-    case get_req_header(conn, "authorization") do
-      ["Bearer crit_sa_" <> _ = header] ->
-        "sa:" <> (:crypto.hash(:sha256, header) |> Base.url_encode64(padding: false))
+    case CritWeb.BearerAuth.bearer_token(conn) do
+      {:ok, "crit_sa_" <> _ = token} ->
+        "sa:" <> (:crypto.hash(:sha256, token) |> Base.url_encode64(padding: false))
 
       _ ->
         conn.remote_ip |> :inet.ntoa() |> to_string()

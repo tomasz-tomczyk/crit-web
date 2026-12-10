@@ -17,19 +17,16 @@ defmodule CritWeb.Plugs.RequireBearerAuth do
   def init(opts), do: opts
 
   def call(conn, _opts) do
-    case get_req_header(conn, "authorization") do
-      ["Bearer " <> token] ->
-        case BearerAuth.resolve(token) do
-          {:ok, scope} ->
-            conn
-            |> BearerAuth.assign_scope(scope)
-            |> assign(:current_token, token)
+    case BearerAuth.from_conn(conn) do
+      {:ok, scope, token} ->
+        conn
+        |> BearerAuth.assign_scope(scope)
+        |> assign(:current_token, token)
 
-          {:error, reason} ->
-            BearerAuth.reject(conn, reason)
-        end
+      {:error, reason} ->
+        BearerAuth.reject(conn, reason)
 
-      _ ->
+      :none ->
         conn
         |> put_resp_content_type("application/json")
         |> send_resp(401, ~s({"error":"authentication required"}))
