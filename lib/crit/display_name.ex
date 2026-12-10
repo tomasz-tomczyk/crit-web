@@ -39,6 +39,35 @@ defmodule Crit.DisplayName do
 
   def reserved?(_), do: false
 
+  @doc """
+  Removes a trailing `#{@bot_suffix}` (any case, repeated) and surrounding
+  whitespace from a name we did not let a person choose (an OAuth profile
+  name, a share payload). Returns `nil` when nothing is left.
+
+      iex> Crit.DisplayName.strip_bot_suffix("octocat[bot]")
+      "octocat"
+      iex> Crit.DisplayName.strip_bot_suffix(" [BOT] ")
+      nil
+  """
+  def strip_bot_suffix(name) when is_binary(name) do
+    trimmed = String.trim(name)
+
+    cond do
+      trimmed == "" ->
+        nil
+
+      reserved?(trimmed) ->
+        trimmed
+        |> String.slice(0, String.length(trimmed) - String.length(@bot_suffix))
+        |> strip_bot_suffix()
+
+      true ->
+        trimmed
+    end
+  end
+
+  def strip_bot_suffix(name), do: name
+
   @doc "The suffix that marks a service account's name."
   def bot_suffix, do: @bot_suffix
 end

@@ -1204,7 +1204,10 @@ defmodule Crit.Reviews do
 
   defp resolve_attribution(_existing, attrs, %Scope{} = actor) do
     current_user_id = Scope.user_id(actor)
-    display_name = attrs["author_display_name"] || attrs["author"]
+    # "[bot]" marks service accounts; a person's payload can't claim it.
+    display_name =
+      DisplayName.strip_bot_suffix(attrs["author_display_name"] || attrs["author"])
+
     payload_user_id = attrs["user_id"]
 
     if current_user_id && !blank?(payload_user_id) && payload_user_id == current_user_id,
