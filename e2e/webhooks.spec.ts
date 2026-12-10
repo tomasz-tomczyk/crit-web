@@ -143,7 +143,8 @@ test.describe("webhooks", () => {
       event: "response.submitted",
       delivery_id: req.headers["x-crit-delivery"],
       review: { token: review.token, review_round: response!.review_round },
-      response: { id: response!.id, state: "approved", author: "Rhea Reviewer" },
+      // Rhea isn't in the service account's org.
+      response: { id: response!.id, state: "approved", author: "Rhea Reviewer", author_is_org_member: false },
     });
     expect(payload.review.url).toContain(`/r/${review.token}`);
     expect(Math.abs(Number(req.headers["x-crit-timestamp"]) - Date.now() / 1000)).toBeLessThan(300);
