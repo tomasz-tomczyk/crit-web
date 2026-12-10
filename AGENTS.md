@@ -29,6 +29,10 @@ crit-web/
 │   │   ├── organizations/                 # Organization, OrganizationMembership, OrganizationInvite schemas + OrgNotifier
 │   │   ├── mailer.ex                      # Swoosh mailer (local in dev/test, SMTP in prod)
 │   │   ├── user.ex / user_api_token.ex     # Authenticated user + CLI bearer tokens
+│   │   ├── service_accounts.ex             # Org-owned agent accounts + `crit_sa_` tokens (create, verify, revoke, expiring_soon)
+│   │   ├── service_account.ex / service_account_token.ex # Their schemas (token scopes, optional expiry, soft revoke)
+│   │   ├── review_response.ex              # A verdict on one review round (commented/approved/changes_requested)
+│   │   ├── webhooks.ex / webhook_delivery.ex / webhooks/cleanup_worker.ex # Webhook delivery log + 30-day cleanup cron
 │   │   ├── device_codes.ex / device_code.ex / device_codes/cleanup_worker.ex # OAuth device flow (Oban cron cleanup)
 │   │   ├── sentry_filter.ex / sentry_http_client.ex # Sentry plumbing
 │   ├── crit_web/
@@ -36,21 +40,26 @@ crit-web/
 │   │   ├── endpoint.ex              # Phoenix endpoint
 │   │   ├── user_auth.ex             # Auth plug + on_mount hooks; sets current_scope
 │   │   ├── controllers/             # page, review, api, auth, oauth, health, device, device_api, auth_api
+│   │   ├── bearer_auth.ex           # Resolves a Bearer token (user or `crit_sa_`) to a Scope for the API plugs
 │   │   ├── live/
 │   │   │   ├── review_live.ex       # LiveView for /r/:token
 │   │   │   ├── review_live.html.heex # Review page template (uses crit-* CSS classes)
 │   │   │   ├── dashboard_live.ex    # User dashboard
-│   │   │   ├── settings_live.ex     # User settings
+│   │   │   ├── reviews_live.ex      # /reviews — the user's reviews
+│   │   │   ├── settings_live.ex     # User settings, including CLI token management
+│   │   │   ├── themes_live.ex       # /themes — theme preview
 │   │   │   ├── overview_live.ex     # Selfhost admin overview
-│   │   │   ├── org_select_live.ex   # /orgs — pick active org, view pending invites
-│   │   │   ├── org_new_live.ex      # /orgs/new — create org
-│   │   │   ├── org_settings_live.ex # /org/settings — name/slug (admin)
-│   │   │   ├── org_members_live.ex  # /org/members — member list, role, remove, leave
-│   │   │   ├── org_invites_live.ex  # /org/invites — send/resend/revoke (admin only)
-│   │   │   ├── invite_accept_live.ex # /invites/:token — accept/decline from email link
-│   │   │   └── tokens_live.ex       # CLI token management
+│   │   │   ├── admin_users_live.ex / admin_settings_live.ex # /admin/* (selfhosted only)
+│   │   │   └── org/                 # Org LiveViews (CritWeb.Org.*)
+│   │   │       ├── select_live.ex   # /orgs — pick active org, view pending invites
+│   │   │       ├── new_live.ex      # /orgs/new — create org
+│   │   │       ├── overview_live.ex # /orgs/:org_slug
+│   │   │       ├── reviews_live.ex  # /orgs/:org_slug/reviews
+│   │   │       ├── members_live.ex  # /orgs/:org_slug/members — members, roles, invites (send/resend/revoke for admins)
+│   │   │       ├── settings_live.ex # /orgs/:org_slug/settings — name/slug (admin)
+│   │   │       └── invite_accept_live.ex # /invites/:token — accept/decline from email link
 │   │   ├── components/              # core_components.ex, layouts.ex
-│   │   └── plugs/                   # security_headers, rate_limit, api_auth, require_bearer_auth, localhost_cors, canonical_host
+│   │   └── plugs/                   # security_headers, rate_limit, api_auth, require_bearer_auth, require_token_scope, localhost_cors, canonical_host
 │   └── mix/tasks/
 │       └── crit.refresh_integrations.ex
 ├── assets/
@@ -77,6 +86,7 @@ crit-web/
 4. **Rate limiting** — Hammer-based via `CritWeb.Plugs.RateLimit`, applied across browser + API pipelines.
 5. **Auth + identity** — Phoenix 1.8 scope pattern: `Crit.Accounts.Scope` carries either an authenticated `user` (OAuth or selfhost password) or an anonymous `identity` (session-bound visitor ID), plus a `display_name`. `CritWeb.UserAuth` plug + `on_mount` hooks set `conn.assigns.current_scope` / `socket.assigns.current_scope`. `user` and `identity` are mutually exclusive — see `lib/crit_web/CLAUDE.md` for the full scope contract.
 6. **CLI auth** — OAuth device flow (`/api/device/*`, `/auth/cli/*`) issues bearer tokens (`UserApiToken`) used by the CLI. `Plugs.RequireBearerAuth` gates `/api/auth/*`.
+6a. **Service accounts** — org admins create service accounts for agents; their `crit_sa_` tokens carry scopes and an optional expiry. The API plugs resolve them to a service-account `Scope` (one org, never a user). A bad service token is always a 401. See `lib/crit_web/CLAUDE.md` § 4a.
 7. **Comment threading** — comments support nested replies (`parent_id` self-referential FK) and `resolved` boolean. Comments have `scope` (`"line"` / `"file"` / `"review"`) and an optional `file_path` / `quote`. The review LiveView handles reply CRUD and resolve/unresolve.
 8. **Limits**: HTTPS only, `noindex` meta on review/auth pages, **10 MB** total review payload (`@max_total_size` in `reviews.ex`), 50 KB per comment body (`51_200`), 40-char display name, 500-char file path, 64 CLI args x 256 bytes. Reviews expire after 30 days of inactivity (`last_activity_at`). Rate-limit write endpoints per IP.
 9. **Stack**: Elixir 1.19.5 / OTP 28.1 / PostgreSQL 17 / Phoenix 1.8.5 / LiveView 1.1. Tailwind v4 (via `@import "tailwindcss" source(none);` in `app.css` — no `tailwind.config.js`). Bandit HTTP server.
@@ -127,11 +137,13 @@ CI runs the same sequence in `.github/workflows/ci.yml` (Postgres 17 service, El
 **LiveViews (browser, noindex):**
 
 - `/r/:token` — review surface (`live_session :review`)
-- `/dashboard`, `/settings` — `live_session :user`, requires authenticated user
+- `/themes` — theme preview (`live_session :themes`)
+- `/dashboard`, `/reviews`, `/settings` — `live_session :user`, requires authenticated user
 - `/orgs`, `/orgs/new`, `/invites/:token` — `live_session :user`, requires authenticated user
-- `/orgs/:org_slug/settings`, `/orgs/:org_slug/members` — `live_session :org`, requires authenticated user + org membership (slug in URL)
-- `/orgs/:org_slug/invites` — `live_session :org_admin`, requires authenticated user + org membership + admin role
+- `/orgs/:org_slug`, `/orgs/:org_slug/reviews`, `/orgs/:org_slug/members` — `live_session :org`, requires authenticated user + org membership (slug in URL). Invites are managed on the members page.
+- `/orgs/:org_slug/settings` — `live_session :org_admin`, requires authenticated user + org membership + admin role
 - `/overview` — `live_session :admin`, selfhost admin only
+- `/admin/users`, `/admin/settings` — `live_session :admin_panel`, selfhosted only, instance admin
 
 **Browser controllers (noindex):**
 
@@ -140,13 +152,16 @@ CI runs the same sequence in `.github/workflows/ci.yml` (Postgres 17 service, El
 
 **API (`/api`, all noindex):**
 
-- `POST /reviews` — create review (from CLI share)
-- `PUT /reviews/:token` — upsert review (bumps `review_round`)
-- `DELETE /reviews` — delete review (requires `delete_token`)
+Service-account tokens need a scope per action (in brackets); actions without one are refused to them. See `lib/crit_web/CLAUDE.md` § 4a.
+
+- `POST /reviews` — create review (from CLI share) [`reviews:write`]
+- `PUT /reviews/:token` — upsert review (bumps `review_round`) [`reviews:write`]. Needs `delete_token` and org access; a service account's review also needs that service account's token.
+- `DELETE /reviews` — delete review (requires `delete_token`) [`reviews:delete`]. A service account's review also needs that service account's token.
 - `OPTIONS /reviews` — CORS preflight
-- `GET /reviews/:token/document` — review document content
-- `GET /reviews/:token/comments` — review comments
-- `GET /export/:token/review`, `GET /export/:token/comments` — export
+- `GET /reviews/:token/document` — review document content [`reviews:read`]
+- `GET /reviews/:token/comments` — review comments [`comments:read`]
+- `GET /export/:token/review` [`reviews:read` + `comments:read`], `GET /export/:token/comments` [`comments:read`] — export
+- `GET /share-policy` — instance share policy (no auth)
 
 **Device-flow API (`/api/device`, no ApiAuth):**
 
@@ -154,12 +169,12 @@ CI runs the same sequence in `.github/workflows/ci.yml` (Postgres 17 service, El
 
 **Bearer-auth API (`/api/auth`):**
 
-- `GET /whoami` — current user info
-- `GET /orgs` — list user's organizations (`[{name, slug, role}]`)
-- `DELETE /token` — revoke current bearer token
-- `GET /api/reviews` (own `/api` scope, not under `/api/auth`) — list the caller's reviews, or an org's with `?org=<slug>`; cursor-paginated via `limit` (≤500) + `after`
+- `GET /whoami` — `{type: "user", id, name, email}`, or `{type: "service_account", name, org: {name, slug}}` for a service token (no `id`: the CLI caches it as a user id)
+- `GET /orgs` — list user's organizations (`[{name, slug, role}]`); a service account gets only its own org (`role: "service_account"`)
+- `DELETE /token` — revoke current bearer token (403 for service tokens)
+- `GET /api/reviews` (own `/api` scope, not under `/api/auth`) — list the caller's reviews, or an org's with `?org=<slug>`; cursor-paginated via `limit` (≤500) + `after`. A service account [`reviews:read`] lists only its org.
 
-**Test/dev seeding (`/api/...`, compiled out of prod):** `seed-comment`, `seed-reply`, `seed-user`.
+**Test/dev seeding (`/api/...`, compiled out of prod):** `seed-comment`, `seed-reply`, `seed-resolve`, `test/seed-user`, `test/seed-org`; `GET /test/login-as/:user_id` (browser session).
 </important>
 
 <important if="you are modifying CSS in app.css or working on a page's styling">
