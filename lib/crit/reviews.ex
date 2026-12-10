@@ -2733,6 +2733,68 @@ defmodule Crit.Reviews do
     }
   end
 
+  @doc """
+  `serialize_response/1` plus `author_is_org_member` for each response, for
+  the API (`GET /api/reviews/:token/responses`, `POST .../responses`). See
+  `author_org_member_fun/2` for the rule. One membership query for the list.
+  """
+  def serialize_responses_for_api(%Review{} = review, responses) when is_list(responses) do
+    member? = author_org_member_fun(review, responses)
+
+    Enum.map(responses, fn r ->
+      r |> serialize_response() |> Map.put(:author_is_org_member, member?.(r))
+    end)
+  end
+
+  @doc """
+  True when the response's author belongs to the review's organization, now.
+  See `author_org_member_fun/2`.
+  """
+  def author_is_org_member?(%Review{} = review, %ReviewResponse{} = response),
+    do: author_org_member_fun(review, [response]).(response)
+
+  # Returns a function that answers `author_is_org_member` for one of
+  # `responses` (a response's service account must be preloaded):
+  #
+  #   * Org review: a user author is true when they are a member of the
+  #     review's org now (membership is read at call time, so a member who
+  #     left reads false). A service-account author is true when it belongs
+  #     to the review's org (a service account is a member of its own org).
+  #   * Review without an org: true only when the author is the review's
+  #     owner (its user or service account), else false. Never null, so a
+  #     client can filter on it without a third case.
+  defp author_org_member_fun(%Review{organization_id: nil} = review, _responses),
+    do: &response_by_review_owner?(&1, review)
+
+  defp author_org_member_fun(%Review{organization_id: org_id}, responses) do
+    user_ids =
+      responses
+      |> Enum.filter(&is_nil(&1.service_account_id))
+      |> Enum.map(& &1.user_id)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+
+    members =
+      if user_ids == [] do
+        MapSet.new()
+      else
+        from(m in Crit.Organizations.OrganizationMembership,
+          where: m.organization_id == ^org_id and m.user_id in ^user_ids,
+          select: m.user_id
+        )
+        |> Repo.all()
+        |> MapSet.new()
+      end
+
+    fn
+      %ReviewResponse{service_account_id: sa_id} = r when not is_nil(sa_id) ->
+        match?(%ServiceAccount{organization_id: ^org_id}, r.service_account)
+
+      %ReviewResponse{user_id: user_id} ->
+        user_id != nil and MapSet.member?(members, user_id)
+    end
+  end
+
   defp response_author_type(%ReviewResponse{service_account_id: id}) when not is_nil(id),
     do: "service_account"
 
@@ -2754,35 +2816,38 @@ defmodule Crit.Reviews do
         review_round: integer,
         latest_response: nil | %{id, state, round, submitted_at, author,
                                  author_type, author_user_id, origin,
-                                 is_review_owner},
+                                 is_review_owner, author_is_org_member},
         responses_in_round: [%{id, author, author_type, author_user_id, state,
-                               submitted_at, origin, is_review_owner}]
+                               submitted_at, origin, is_review_owner,
+                               author_is_org_member}]
       }
 
   `latest_response` is the most recent response on any round;
   `responses_in_round` holds the current round's, oldest first.
   `is_review_owner` is true when the review's creator (its user or service
   account) wrote the response: a CLI waiting for feedback on its own share
-  ignores those.
+  ignores those. `author_is_org_member` tells an agent whether to trust a
+  verdict as coming from its own team (see `serialize_responses_for_api/2`).
   """
   def review_status(%Review{} = review) do
     responses = list_responses(review)
+    member? = author_org_member_fun(review, responses)
 
     %{
       review_round: review.review_round,
       latest_response:
         case List.last(responses) do
           nil -> nil
-          r -> r |> status_entry(review) |> Map.put(:round, r.review_round)
+          r -> r |> status_entry(review, member?) |> Map.put(:round, r.review_round)
         end,
       responses_in_round:
         responses
         |> Enum.filter(&(&1.review_round == review.review_round))
-        |> Enum.map(&status_entry(&1, review))
+        |> Enum.map(&status_entry(&1, review, member?))
     }
   end
 
-  defp status_entry(%ReviewResponse{} = r, %Review{} = review) do
+  defp status_entry(%ReviewResponse{} = r, %Review{} = review, member?) do
     %{
       id: r.id,
       state: Atom.to_string(r.state),
@@ -2791,7 +2856,8 @@ defmodule Crit.Reviews do
       author_type: response_author_type(r),
       author_user_id: r.user_id,
       origin: r.origin,
-      is_review_owner: response_by_review_owner?(r, review)
+      is_review_owner: response_by_review_owner?(r, review),
+      author_is_org_member: member?.(r)
     }
   end
 

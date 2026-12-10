@@ -165,7 +165,7 @@ Service-account tokens need a scope per action (in brackets); actions without on
 - `GET /export/:token/review` [`reviews:read` + `comments:read`], `GET /export/:token/comments` [`comments:read`] — export
 - `GET /reviews/:token/responses` — the review's responses, oldest first, as a bare JSON array [`comments:read`]
 - `POST /reviews/:token/responses` — submit a response `{state, body}` and publish the caller's drafts; signed-in users and service accounts only, the creator only `commented` [`comments:write`]
-- `GET /reviews/:token/status` — polling summary for agents (`review_round`, `latest_response`, `responses_in_round`), ETag + 304, `Cache-Control: no-store`, 60/min per review and IP [`reviews:read`]
+- `GET /reviews/:token/status` — polling summary for agents (`review_round`, `latest_response`, `responses_in_round`; each response has `is_review_owner` and `author_is_org_member`, see `lib/crit_web/CLAUDE.md` § 4b), ETag + 304, `Cache-Control: no-store`, 60/min per review and IP [`reviews:read`]
 - `GET /share-policy` — instance share policy (no auth)
 
 **Device-flow API (`/api/device`, no ApiAuth):**

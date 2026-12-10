@@ -274,13 +274,13 @@ defmodule CritWeb.ApiController do
 
   @doc """
   `GET /api/reviews/:token/responses`: every response on the review, oldest
-  first, as a bare JSON array (see `Crit.Reviews.serialize_response/1`).
+  first, as a bare JSON array (see `Crit.Reviews.serialize_responses_for_api/2`).
   Same access as `GET /comments`.
   """
   def responses_list(conn, %{"token" => token}) do
     with %{} = review <- Reviews.get_by_token(token),
          :ok <- Reviews.check_org_access(review, api_scope(conn)) do
-      json(conn, review |> Reviews.list_responses() |> Enum.map(&Reviews.serialize_response/1))
+      json(conn, Reviews.serialize_responses_for_api(review, Reviews.list_responses(review)))
     else
       _ -> not_found(conn)
     end
@@ -298,7 +298,8 @@ defmodule CritWeb.ApiController do
          :ok <- Reviews.check_org_access(review, scope) do
       case Reviews.submit_response(scope, review, Map.take(params, ["state", "body"])) do
         {:ok, response} ->
-          conn |> put_status(201) |> json(Reviews.serialize_response(response))
+          [json] = Reviews.serialize_responses_for_api(review, [response])
+          conn |> put_status(201) |> json(json)
 
         {:error, :cannot_respond} ->
           conn
