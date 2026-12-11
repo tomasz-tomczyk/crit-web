@@ -4,7 +4,7 @@ import { sanitizeCommentHtml } from "./comment-html"
 import { installDocumentSanitizer, sanitizeRenderedHtml } from "./document-html"
 import { applyAutoTextDirection } from "./text-direction"
 import { copyText } from "./clipboard"
-import { appendBotBadge } from "./author-badge"
+import { authorHandle, withBotLabel } from "./author-badge"
 import { suggestionOriginalLines } from "./suggestion-original-lines"
 import {
   commentMd,
@@ -4318,9 +4318,8 @@ function createCommentElement(comment, ctx) {
   if (comment.author_display_name) {
     const authorBadge = document.createElement('span')
     authorBadge.className = 'comment-author-badge author-color-' + authorColorIndex(comment.author_display_name)
-    authorBadge.textContent = '@' + comment.author_display_name
-    headerLeft.appendChild(authorBadge)
-    appendBotBadge(headerLeft, comment)
+    authorBadge.textContent = authorHandle(comment)
+    headerLeft.appendChild(withBotLabel(authorBadge, comment))
   } else {
     const author = document.createElement("span")
     author.className = "comment-author" + (isOwn ? " comment-author-you" : "")
@@ -4894,9 +4893,8 @@ function createResolvedElement(comment, ctx) {
   if (comment.author_display_name) {
     const authorBadge = document.createElement('span')
     authorBadge.className = 'comment-author-badge author-color-' + authorColorIndex(comment.author_display_name)
-    authorBadge.textContent = '@' + comment.author_display_name
-    headerLeft.appendChild(authorBadge)
-    appendBotBadge(headerLeft, comment)
+    authorBadge.textContent = authorHandle(comment)
+    headerLeft.appendChild(withBotLabel(authorBadge, comment))
   }
   if (comment.review_round >= 1) {
     const roundBadge = document.createElement('span')

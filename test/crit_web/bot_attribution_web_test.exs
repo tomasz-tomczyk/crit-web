@@ -89,16 +89,14 @@ defmodule CritWeb.BotAttributionWebTest do
 
       {:ok, view, _html} = live(member_conn(alice), ~p"/orgs/#{org.slug}/reviews")
 
-      assert has_element?(view, "[data-role=bot-badge]")
-      assert render(view) =~ "ci-agent[bot]"
+      assert_bot_author(view)
       assert view |> element("#reviews-table") |> render() |> count_badges() == 1
     end
 
     test "the org overview marks the service account's review", %{alice: alice, org: org} do
       {:ok, view, _html} = live(member_conn(alice), ~p"/orgs/#{org.slug}")
 
-      assert has_element?(view, "[data-role=bot-badge]")
-      assert render(view) =~ "ci-agent[bot]"
+      assert_bot_author(view)
     end
   end
 
@@ -126,6 +124,23 @@ defmodule CritWeb.BotAttributionWebTest do
       assert %{name: ["can't end in [bot]"]} = Crit.DataCase.errors_on(changeset)
       assert User.profile_changeset(alice, %{"name" => "Alice"}).valid?
     end
+  end
+
+  # GitHub style: the name without "[bot]", an outlined "bot" label read as
+  # "service account", and the full name in the title.
+  defp assert_bot_author(view) do
+    selector = ~s([data-role=bot-author][title="ci-agent[bot] · service account"])
+    html = view |> element(selector) |> render()
+    doc = LazyHTML.from_fragment(html)
+
+    assert doc |> LazyHTML.query("[data-role=bot-badge] [aria-hidden=true]") |> LazyHTML.text() ==
+             "bot"
+
+    assert doc |> LazyHTML.query("[data-role=bot-badge] .sr-only") |> LazyHTML.text() ==
+             "service account"
+
+    refute doc |> LazyHTML.query(".truncate") |> LazyHTML.text() =~ "[bot]"
+    assert doc |> LazyHTML.query(".truncate") |> LazyHTML.text() == "ci-agent"
   end
 
   defp count_badges(html) do

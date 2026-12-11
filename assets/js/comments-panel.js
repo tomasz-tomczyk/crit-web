@@ -18,7 +18,7 @@
 import markdownit from "markdown-it"
 import { sanitizeCommentHtml, normalizeCommentMarkdown } from "./comment-html"
 import { applyAutoTextDirection } from "./text-direction"
-import { appendBotBadge } from "./author-badge"
+import { authorHandle, withBotLabel } from "./author-badge"
 import remoteImages from "../vendor/crit/crit-remote-images.js"
 
 // ---- Shared helpers ---------------------------------------------------------
@@ -170,8 +170,8 @@ function buildAuthorEl(c, adapter, { reply = false } = {}) {
   if (c.author_display_name) {
     const badge = document.createElement('span')
     badge.className = 'comment-author-badge author-color-' + authorColorIndex(c.author_display_name)
-    badge.textContent = '@' + c.author_display_name
-    return badge
+    badge.textContent = authorHandle(c)
+    return withBotLabel(badge, c)
   }
   const author = document.createElement('span')
   author.className = 'comment-author' + (isOwn ? ' comment-author-you' : '')
@@ -248,7 +248,6 @@ export function renderReplyList(comment, adapter) {
     replyMeta.className = 'reply-meta'
     const isOwnReply = adapter.isOwn(reply)
     replyMeta.appendChild(buildAuthorEl(reply, adapter, { reply: true }))
-    appendBotBadge(replyMeta, reply)
     const replyTime = document.createElement('span')
     replyTime.className = 'reply-time'
     replyTime.textContent = formatTime(reply.created_at)
@@ -554,7 +553,6 @@ export function renderCommentCard(comment, adapter) {
   headerLeft.appendChild(collapseBtn)
 
   headerLeft.appendChild(buildAuthorEl(comment, adapter))
-  appendBotBadge(headerLeft, comment)
 
   // Mode-specific badges (files: round + line-ref; preview: pin number).
   if (adapter.headerBadges) {
