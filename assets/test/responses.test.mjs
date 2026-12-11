@@ -52,6 +52,7 @@ function matches(node, selector) {
 globalThis.window = globalThis
 globalThis.document = {
   createElement: makeElement,
+  createElementNS: (_ns, tag) => makeElement(tag),
   createTextNode: (text) => ({ textContent: text }),
 }
 
@@ -65,21 +66,10 @@ test('state labels', () => {
   assert.equal(responses.stateLabel('changes_requested'), 'Request changes')
 })
 
-test('describe text per state', () => {
-  assert.equal(responses.describeResponse({ ...ana, state: 'commented' }), 'Ana commented round 3')
-  assert.equal(responses.describeResponse(ana), 'Ana approved round 3')
-  assert.equal(responses.describeResponse({ ...ana, state: 'changes_requested' }), 'Ana requested changes round 3')
-})
-
-test('author falls back to Reviewer', () => {
-  assert.equal(responses.describeResponse({ ...ana, author: null }), 'Reviewer approved round 3')
-  assert.equal(responses.describeResponse({ ...ana, author: '' }), 'Reviewer approved round 3')
-})
-
-test('round is left out when missing', () => {
-  assert.equal(responses.describeResponse({ ...ana, review_round: null }), 'Ana approved')
-  assert.equal(responses.describeResponse({ ...ana, review_round: undefined }), 'Ana approved')
-  assert.equal(responses.describeResponse({ ...ana, review_round: 0 }), 'Ana approved')
+test('history verbs per state', () => {
+  assert.equal(responses.responseVerb('approved'), 'approved')
+  assert.equal(responses.responseVerb('changes_requested'), 'requested changes')
+  assert.equal(responses.responseVerb('commented'), 'commented')
 })
 
 test('newest first, without changing the input', () => {
@@ -89,35 +79,50 @@ test('newest first, without changing the input', () => {
   assert.deepEqual(responses.newestFirst(null), [])
 })
 
-test('history item markup', () => {
+test('history item markup: icon, author, verb, round, time, body', () => {
   const li = responses.buildHistoryItem({ ...ana, state: 'changes_requested', body: 'Fix the tests' })
   assert.equal(li.className, 'crit-response-item crit-response-item--changes_requested')
   assert.equal(li.dataset.responseId, 'r1')
-  const badge = li.querySelector('.crit-response-state-badge')
-  assert.equal(badge.className, 'crit-response-state-badge crit-response-state-badge--changes_requested')
-  assert.equal(badge.textContent, 'Request changes')
-  assert.equal(li.querySelector('.crit-response-item-text').textContent, 'Ana requested changes round 3')
-  const time = li.querySelector('.crit-response-time')
+  assert.equal(li.children[0].tagName, 'SVG')
+  assert.equal(li.children[0].getAttribute('class'), 'crit-response-icon')
+  const head = li.querySelector('.crit-response-item-head')
+  assert.equal(head.tagName, 'P')
+  assert.equal(head.querySelector('.crit-author-name').textContent, 'Ana')
+  const verb = head.querySelector('.crit-response-verb')
+  assert.equal(verb.className, 'crit-response-verb crit-response-verb--changes_requested')
+  assert.equal(verb.textContent, 'requested changes')
+  assert.equal(head.querySelector('.crit-response-round').textContent, 'round 3')
+  const time = head.querySelector('.crit-response-time')
   assert.equal(time.tagName, 'TIME')
   assert.equal(time.dateTime, ana.submitted_at)
   assert.ok(time.title)
+  assert.deepEqual(head.children.filter(c => c.className !== undefined).map(c => c.className),
+    ['crit-author-name', 'crit-response-verb crit-response-verb--changes_requested', 'crit-response-round', 'crit-response-time'])
+  assert.match(head.textContent, /^Ana requested changes round 3 /)
   assert.equal(li.querySelector('.crit-response-body').textContent, 'Fix the tests')
   assert.equal(li.querySelector('.crit-response-origin'), null)
 })
 
-test('no body paragraph without a summary', () => {
-  const li = responses.buildHistoryItem(ana)
+test('no round before the first round, no body paragraph without a summary', () => {
+  const li = responses.buildHistoryItem({ ...ana, review_round: 0 })
+  assert.equal(li.querySelector('.crit-response-round'), null)
   assert.equal(li.querySelector('.crit-response-body'), null)
 })
 
-test('bot badge only for service accounts', () => {
-  const bot = responses.buildHistoryItem({ ...ana, author: 'ci[bot]', author_type: 'service_account' })
-  const badges = bot.querySelectorAll('.crit-author-badge--bot')
-  assert.equal(badges.length, 1)
-  assert.equal(badges[0].textContent, 'bot')
+test('author falls back to Reviewer', () => {
+  const li = responses.buildHistoryItem({ ...ana, author: null })
+  assert.equal(li.querySelector('.crit-author-name').textContent, 'Reviewer')
+})
+
+test('a service account gets the bot unit; people do not', () => {
+  const li = responses.buildHistoryItem({ ...ana, author: 'ci[bot]', author_type: 'service_account' })
+  const unit = li.querySelector('.crit-author--bot')
+  assert.equal(unit.title, 'ci[bot] \u00b7 service account')
+  assert.equal(unit.querySelector('.crit-author-name').textContent, 'ci')
+  assert.equal(unit.querySelector('.crit-bot-label').textContent, 'botservice account')
   for (const author_type of ['user', undefined]) {
-    const li = responses.buildHistoryItem({ ...ana, author_type })
-    assert.equal(li.querySelectorAll('.crit-author-badge--bot').length, 0)
+    const human = responses.buildHistoryItem({ ...ana, author_type })
+    assert.equal(human.querySelectorAll('.crit-bot-label').length, 0)
   }
 })
 
@@ -131,11 +136,13 @@ test('history section is hidden when empty and lists newest first', () => {
   assert.equal(section.hidden, true)
   assert.equal(section.querySelector('.crit-response-history-count').textContent, '0')
 
-  responses.renderHistory(section, [ana, { ...ana, id: 'r2', author: 'Bo', state: 'commented', review_round: 4 }])
+  responses.renderHistory(section, [ana, { ...ana, id: 'r2', author: 'Bo', state: 'commented', review_round: 4 }], 'r2')
   assert.equal(section.hidden, false)
   assert.equal(section.querySelector('.crit-response-history-count').textContent, '2')
   const items = section.querySelectorAll('.crit-response-item')
   assert.deepEqual(items.map(li => li.dataset.responseId), ['r2', 'r1'])
+  assert.ok(items[0].classList.contains('is-new'))
+  assert.ok(!items[1].classList.contains('is-new'))
 
   responses.renderHistory(section, [])
   assert.equal(section.hidden, true)
@@ -166,7 +173,7 @@ test('pending badge only on drafts', () => {
   assert.equal(header.children.length, 1)
   assert.equal(header.children[0].className, 'crit-pending-badge')
   assert.equal(header.children[0].textContent, 'Pending')
-  assert.equal(header.children[0].title, 'Only you can see this until you submit your response')
+  assert.equal(header.children[0].title, 'Only you can see this until you finish your review')
 })
 
 test('anonymous readers get one Comment button that sends no mode', () => {

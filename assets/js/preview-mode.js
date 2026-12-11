@@ -249,7 +249,7 @@ export const PreviewMode = {
     this.handleEvent("response_submitted", ({ response, comments }) => {
       this.comments = upsertComments(this.comments, comments)
       this.responses = appendResponse(this.responses, response)
-      renderHistory(this.responseHistory, this.responses)
+      renderHistory(this.responseHistory, this.responses, response && response.id)
       this.afterCommentsChanged()
     })
   },

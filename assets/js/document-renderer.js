@@ -6710,7 +6710,7 @@ export const DocumentRenderer = {
         }
       }
       ctx.responses = appendResponse(ctx.responses, response)
-      renderHistory(ctx._responseHistory, ctx.responses)
+      renderHistory(ctx._responseHistory, ctx.responses, response && response.id)
       render(ctx)
       rerenderPanel(ctx)
       syncPrimaryLabels(document, hasPendingComments(ctx.comments))

@@ -2,7 +2,7 @@ defmodule CritWeb.ReviewLiveResponsesTest do
   @moduledoc """
   Draft comments and responses on the review page: drafts stay with their
   author (page, PubSub), submit publishes them to everyone, "Add single
-  comment", the response history, and who gets the Submit response control.
+  comment", the response history, and the Finish review control.
   """
   use CritWeb.ConnCase, async: true
 
@@ -38,10 +38,11 @@ defmodule CritWeb.ReviewLiveResponsesTest do
     view |> element("#document-renderer") |> render_hook("add_comment", params)
   end
 
+  # What the Finish review hook sends (main half or dialog).
   defp submit(view, state, body) do
     view
-    |> form("#responseForm", %{"state" => state, "body" => body})
-    |> render_submit()
+    |> element("#responseControl")
+    |> render_hook("submit_response", %{"state" => state, "body" => body})
   end
 
   test "a draft reaches only its author's page, then everyone on submit", ctx do
@@ -195,20 +196,69 @@ defmodule CritWeb.ReviewLiveResponsesTest do
            ]
   end
 
-  test "a reviewer gets all three states", ctx do
+  test "a reviewer gets all three verdicts, Approve by default with nothing pending", ctx do
     view = open(build_conn(), ctx.ana, ctx.review)
 
-    for state <- ~w(commented approved changes_requested) do
-      assert has_element?(view, ~s(#responseForm input[name="state"][value="#{state}"]))
+    for state <- ~w(approved changes_requested commented) do
+      assert has_element?(
+               view,
+               ~s|#responseForm input[name="state"][value="#{state}"]:not([disabled])|
+             )
     end
+
+    assert has_element?(view, ~s(#responseForm input[value="approved"][checked]))
+    assert has_element?(view, ~s(#finishBtn[title="Finish as Approve"]), "Finish review")
+    assert has_element?(view, "#responsePendingCount[hidden]")
+    refute has_element?(view, "#finishBtn .crit-sr-only")
+    refute has_element?(view, ".crit-response-creator-note")
+    assert has_element?(view, ~s(#responseToggle[aria-label="Choose a verdict"]))
+  end
+
+  test "with a draft the default is Comment and the count shows", ctx do
+    view = open(build_conn(), ctx.ana, ctx.review)
+    add_comment(view, "draft", "pending")
+
+    assert has_element?(view, ~s(#finishBtn[title="Finish as Comment"]))
+    assert has_element?(view, "#responsePendingCount:not([hidden])", "1")
+    assert has_element?(view, "#finishBtn .crit-sr-only", ", 1 pending comment")
+  end
+
+  test "finishing answers the hook and says what was sent", ctx do
+    view = open(build_conn(), ctx.ana, ctx.review)
+
+    submit(view, "approved", "")
+    assert_reply view, %{ok: true, message: "Review finished: Approve."}
+    assert [%{state: :approved, body: nil}] = Reviews.list_responses(ctx.review)
+  end
+
+  test "Comment with nothing to send is refused", ctx do
+    view = open(build_conn(), ctx.ana, ctx.review)
+
+    submit(view, "commented", "   ")
+    assert_reply view, %{ok: false, code: "nothing_to_send"}
+
+    submit(view, "changes_requested", "")
+    assert_reply view, %{ok: false, code: "nothing_to_send"}
+    assert Reviews.list_responses(ctx.review) == []
   end
 
   test "the review's creator can only comment", ctx do
     view = open(build_conn(), ctx.owner, ctx.review)
 
-    assert has_element?(view, ~s(#responseForm input[value="commented"]))
-    refute has_element?(view, ~s(#responseForm input[value="approved"]))
-    refute has_element?(view, ~s(#responseForm input[value="changes_requested"]))
+    assert has_element?(view, ~s|#responseForm input[value="commented"][checked]:not([disabled])|)
+    assert has_element?(view, ~s(#responseForm input[value="approved"][disabled]))
+    assert has_element?(view, ~s(#responseForm input[value="changes_requested"][disabled]))
+    assert has_element?(view, ~s(#finishBtn[title="Finish as Comment"]))
+
+    assert has_element?(
+             view,
+             ~s(fieldset[aria-describedby="responseCreator"] #responseCreator),
+             "You created this review, so you can only comment."
+           )
+
+    submit(view, "approved", "lgtm")
+    assert_reply view, %{ok: false}
+    assert Reviews.list_responses(ctx.review) == []
 
     submit(view, "commented", "addressed")
     assert [%{state: :commented}] = Reviews.list_responses(ctx.review)

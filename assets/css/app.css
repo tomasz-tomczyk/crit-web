@@ -229,6 +229,14 @@
   /* Bot label (service-account authors) */
   --crit-bot-label-fg: #a9b1d6;
   --crit-bot-label-border: #4b5274;
+
+  /* Finish review dialog and response history */
+  --crit-response-icon-ink: #0e0f13;
+  --crit-response-tint: 13%;
+  --crit-response-kbd-bg: rgba(255,255,255,0.06);
+  --crit-response-kbd-border: rgba(255,255,255,0.10);
+  --crit-response-shadow: 0 0 0 1px rgba(255,255,255,0.04), 0 16px 48px rgba(0,0,0,0.55), 0 4px 12px rgba(0,0,0,0.35);
+  --crit-response-backdrop: rgba(5,6,10,0.55);
 }
 
 /* Content width toggle (matches crit local) */
@@ -407,6 +415,14 @@
   /* Bot label (service-account authors) */
   --crit-bot-label-fg: #a9b1d6;
   --crit-bot-label-border: #4b5274;
+
+  /* Finish review dialog and response history */
+  --crit-response-icon-ink: #0e0f13;
+  --crit-response-tint: 13%;
+  --crit-response-kbd-bg: rgba(255,255,255,0.06);
+  --crit-response-kbd-border: rgba(255,255,255,0.10);
+  --crit-response-shadow: 0 0 0 1px rgba(255,255,255,0.04), 0 16px 48px rgba(0,0,0,0.55), 0 4px 12px rgba(0,0,0,0.35);
+  --crit-response-backdrop: rgba(5,6,10,0.55);
 }
 
 [data-theme="light"] {
@@ -580,6 +596,14 @@
   /* Bot label (service-account authors) */
   --crit-bot-label-fg: #59636e;
   --crit-bot-label-border: #8c959f;
+
+  /* Finish review dialog and response history */
+  --crit-response-icon-ink: #ffffff;
+  --crit-response-tint: 9%;
+  --crit-response-kbd-bg: rgba(31,35,40,0.04);
+  --crit-response-kbd-border: rgba(31,35,40,0.14);
+  --crit-response-shadow: 0 0 0 1px rgba(31,35,40,0.06), 0 16px 48px rgba(31,35,40,0.16), 0 4px 12px rgba(31,35,40,0.08);
+  --crit-response-backdrop: rgba(31,35,40,0.28);
 }
 
 /* System preference: light — overrides dark :root defaults when OS is light */
@@ -755,6 +779,14 @@
     /* Bot label (service-account authors) */
     --crit-bot-label-fg: #59636e;
     --crit-bot-label-border: #8c959f;
+
+    /* Finish review dialog and response history */
+    --crit-response-icon-ink: #ffffff;
+    --crit-response-tint: 9%;
+    --crit-response-kbd-bg: rgba(31,35,40,0.04);
+    --crit-response-kbd-border: rgba(31,35,40,0.14);
+    --crit-response-shadow: 0 0 0 1px rgba(31,35,40,0.06), 0 16px 48px rgba(31,35,40,0.16), 0 4px 12px rgba(31,35,40,0.08);
+    --crit-response-backdrop: rgba(31,35,40,0.28);
   }
 }
 
@@ -2341,7 +2373,7 @@ html[data-theme="light"] .crit-toggle-btn--active {
 /* ===== Split Button (prompt dropdown) ===== */
 .crit-split-btn { position: relative; display: inline-flex; }
 .crit-split-btn-main { border-top-right-radius: 0; border-bottom-right-radius: 0; border-right: none; }
-.crit-split-btn-caret { border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 8px 8px; display: flex; align-items: center; border-left: 1px solid rgba(255,255,255,0.2); }
+.crit-split-btn-caret { border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 8px 8px; display: flex; align-items: center; border-left: 1px solid var(--crit-border); }
 .crit-split-dropdown { position: absolute; top: 100%; right: 0; margin-top: 4px; background: var(--crit-editor-bg-card); border: 1px solid var(--crit-border); border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.3); min-width: 260px; z-index: 100; overflow: hidden; }
 .crit-split-dropdown-item { display: block; width: 100%; padding: 10px 14px; border: none; background: none; cursor: pointer; text-align: left; color: var(--crit-editor-fg); transition: background 0.1s; }
 .crit-split-dropdown-item:hover { background: var(--crit-editor-bg-elevated); }
@@ -2487,188 +2519,268 @@ html[data-theme="light"] .crit-toggle-btn--active {
 /* Square corners for bots; people stay round */
 .crit-author--bot .comment-author-badge { border-radius: var(--crit-r-sm); }
 
-/* ===== Submit response dialog, response history, pending drafts =====
-   Ported from crit's style.css ("Finish dialog, response history, bot
-   badge"); the bot badge rule is above. Keep in step with crit. */
 
-/* Split control: the one-click Finish button plus a toggle that opens the
-   Finish dialog with an explicit state and summary. */
-.crit-response-control {
-  display: inline-flex;
-  align-items: stretch;
+/* ===== Finish review: header control, dialog, response history, pending drafts =====
+   Same rules as crit's style.css (port spec section 4.1). The author + bot
+   label rules are above. Keep in step with crit. */
+
+/* --- Verdict colour: one local custom property per state --- */
+.crit-response-state--approved, .crit-response-item--approved { --crit-response-verdict: var(--crit-green); }
+.crit-response-state--changes_requested, .crit-response-item--changes_requested { --crit-response-verdict: var(--crit-red); }
+.crit-response-state--commented, .crit-response-item--commented { --crit-response-verdict: var(--crit-brand); }
+.crit-response-icon { display: block; flex: none; width: 16px; height: 16px; color: var(--crit-response-verdict); }
+.crit-response-icon-ink { stroke: var(--crit-response-icon-ink); }
+
+/* --- Keycap --- */
+.crit-response-kbd {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 18px; height: 18px; padding: 0 4px;
+  font: 500 11px/1 var(--crit-font-mono);
+  color: var(--crit-editor-fg-muted);
+  background: var(--crit-response-kbd-bg);
+  border: 1px solid var(--crit-response-kbd-border);
+  border-radius: var(--crit-r-sm);
+  white-space: nowrap;
 }
-.crit-response-control #finishBtn {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
+
+/* --- Header control: split button (main = finish with default, caret = open dialog) --- */
+.crit-response-control { display: inline-flex; align-items: stretch; min-width: 0; }
+.crit-response-button {
+  display: inline-flex; align-items: center; gap: 6px;
+  white-space: nowrap;
+  border-top-right-radius: 0 !important;
+  border-bottom-right-radius: 0 !important;
 }
 .crit-response-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 8px;
-  margin-left: 1px;
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding-left: 8px; padding-right: 8px;
+  border-top-left-radius: 0 !important;
+  border-bottom-left-radius: 0 !important;
 }
-.crit-response-toggle:focus-visible { box-shadow: var(--crit-focus); }
-.crit-response-toggle:disabled { cursor: default; opacity: 0.6; }
-/* crit-web has no one-click Finish button, so the toggle stands alone and
-   carries the "Submit response" label. */
-.crit-response-toggle--labelled {
-  gap: 6px;
-  padding: 4px 10px;
-  margin-left: 0;
-  border-radius: 6px;
+.btn.crit-response-toggle { border-left-color: color-mix(in srgb, var(--crit-fg-on-brand) 25%, transparent); }
+.crit-response-button:focus-visible, .crit-response-toggle:focus-visible { position: relative; z-index: 1; }
+.crit-response-counter {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 20px; height: 18px; padding: 0 6px;
+  /* Keeps the button (and header) height the same with or without the pill */
+  margin: -2px 0;
+  font-size: 12px; font-weight: 500; line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--crit-fg-on-brand);
+  background: color-mix(in srgb, var(--crit-fg-on-brand) 22%, transparent);
+  border-radius: 2em;
 }
+.crit-response-counter[hidden] { display: none; }
 
+/* Waiting for the agent (crit local): both halves quiet and inert, still focusable */
+.btn.btn-primary.crit-response-button[aria-disabled="true"],
+.btn.btn-primary.crit-response-button[aria-disabled="true"]:hover,
+.btn.btn-primary.crit-response-toggle[aria-disabled="true"],
+.btn.btn-primary.crit-response-toggle[aria-disabled="true"]:hover {
+  cursor: default;
+  color: var(--crit-fg-secondary);
+  background: var(--crit-bg-elevated);
+  border-color: var(--crit-border);
+  box-shadow: none;
+}
+.btn.btn-primary.crit-response-toggle[aria-disabled="true"] { border-left-color: var(--crit-border); color: var(--crit-fg-muted); }
+.crit-response-spinner {
+  flex: none; width: 12px; height: 12px;
+  border: 2px solid var(--crit-border-strong);
+  border-top-color: var(--crit-brand);
+  border-radius: 50%;
+  animation: crit-response-spin 0.9s linear infinite;
+}
+@keyframes crit-response-spin { to { transform: rotate(360deg); } }
+
+/* --- Dialog --- */
 .crit-response-dialog {
-  margin: auto;
+  margin: 14vh auto auto;
   padding: 0;
-  width: 90vw;
-  max-width: 440px;
+  width: calc(100vw - 32px);
+  max-width: 480px;
+  max-height: calc(100vh - 28vh);
+  overflow: auto;
   background: var(--crit-bg-card);
   color: var(--crit-editor-fg);
-  border: 1px solid var(--crit-border);
-  border-radius: var(--crit-r-md);
-  box-shadow: var(--crit-shadow);
+  border: 1px solid var(--crit-border-strong);
+  border-radius: 10px;
+  box-shadow: var(--crit-response-shadow);
 }
-.crit-response-dialog::backdrop { background: var(--crit-overlay-bg); }
-.crit-response-form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 20px;
+.crit-response-dialog::backdrop { background: var(--crit-response-backdrop); }
+@media (prefers-reduced-motion: no-preference) {
+  .crit-response-dialog:modal { animation: crit-response-in 160ms var(--crit-ease); }
 }
-.crit-response-heading {
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--crit-editor-fg);
+@keyframes crit-response-in { from { opacity: 0; transform: translateY(-4px) scale(0.985); } to { opacity: 1; transform: none; } }
+.crit-response-form { display: flex; flex-direction: column; }
+
+/* Header: title + close, divider below */
+.crit-response-header {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 8px 10px 16px;
+  border-bottom: 1px solid var(--crit-border);
 }
-.crit-response-summary-label {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--crit-editor-fg-secondary);
+.crit-response-heading { flex: 1; font-size: 14px; font-weight: 600; color: var(--crit-fg-primary); }
+.crit-response-close {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; padding: 0;
+  color: var(--crit-editor-fg-muted); background: none; border: 0;
+  border-radius: var(--crit-r-md); cursor: pointer;
 }
-.crit-response-optional { font-weight: 400; color: var(--crit-editor-fg-muted); }
-.crit-response-summary {
-  width: 100%;
-  min-height: 80px;
-  resize: vertical;
-  padding: 8px 10px;
-  font-family: var(--crit-font-body);
-  font-size: 13px;
-  color: var(--crit-editor-fg);
-  background: var(--crit-editor-bg);
-  border: 1px solid var(--crit-border);
-  border-radius: var(--crit-r-sm);
-}
-.crit-response-summary:focus-visible { outline: none; box-shadow: var(--crit-focus); }
+.crit-response-close:hover { color: var(--crit-editor-fg); background: var(--crit-editor-bg-hover); }
+.crit-response-close:focus-visible { outline: none; box-shadow: var(--crit-focus); }
+
+/* Verdict list: native radios styled as a command list */
 .crit-response-states {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
+  display: flex; flex-direction: column; gap: 2px;
+  min-width: 0;
+  margin: 12px 0 0; padding: 0 8px 10px;
   border: 0;
 }
 .crit-response-states-legend {
-  margin-bottom: 4px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--crit-editor-fg-secondary);
+  padding: 0 8px 6px;
+  font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase;
+  color: var(--crit-fg-muted);
 }
 .crit-response-state {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: var(--crit-r-sm);
+  position: relative;
+  display: grid;
+  grid-template-columns: 16px auto 1fr auto;
+  align-items: center;
+  column-gap: 10px;
+  min-height: 38px;
+  padding: 0 10px;
+  border-radius: var(--crit-r-md);
+  color: var(--crit-editor-fg-secondary);
   cursor: pointer;
+  transition: background-color var(--crit-dur-fast) var(--crit-ease), color var(--crit-dur-fast) var(--crit-ease);
 }
+.crit-response-state input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
 .crit-response-state:hover { background: var(--crit-editor-bg-hover); }
-.crit-response-state:has(input:checked) { background: var(--crit-brand-subtle); }
-.crit-response-state input { margin-top: 3px; accent-color: var(--crit-brand); }
-.crit-response-state input:focus-visible { box-shadow: var(--crit-focus); }
-.crit-response-state-text { display: flex; flex-direction: column; gap: 2px; }
-.crit-response-state-label { font-size: 13px; font-weight: 600; }
-.crit-response-state-hint { font-size: 12px; color: var(--crit-editor-fg-muted); }
+.crit-response-state:has(input:checked) {
+  color: var(--crit-fg-primary);
+  background: color-mix(in srgb, var(--crit-response-verdict) var(--crit-response-tint), transparent);
+}
+.crit-response-state:has(input:focus-visible) { box-shadow: inset 0 0 0 1px var(--crit-response-verdict), 0 0 0 1px var(--crit-response-verdict); }
+.crit-response-state-label { font-size: 13px; font-weight: 500; }
+.crit-response-state:has(input:checked) .crit-response-state-label { font-weight: 600; }
+.crit-response-state-hint { min-width: 0; font-size: 12px; color: var(--crit-editor-fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crit-response-state:has(input:checked) .crit-response-kbd { color: var(--crit-fg-primary); border-color: color-mix(in srgb, var(--crit-response-verdict) 45%, transparent); }
+.crit-response-state:has(input:disabled) { cursor: not-allowed; opacity: 0.45; }
+.crit-response-state:has(input:disabled):hover { background: none; }
+.crit-response-creator-note {
+  display: flex; align-items: center; gap: 8px;
+  margin: 4px 0 0; padding: 6px 10px;
+  font-size: 12px; color: var(--crit-editor-fg-muted);
+}
+.crit-response-creator-note svg { flex: none; }
+.crit-response-creator-note.is-flash { color: var(--crit-fg-primary); }
+@media (prefers-reduced-motion: no-preference) {
+  .crit-response-creator-note.is-flash { animation: crit-response-nudge 320ms var(--crit-ease); }
+}
+@keyframes crit-response-nudge { 0%, 100% { transform: none; } 30% { transform: translateX(3px); } 60% { transform: translateX(-2px); } }
+
+/* Summary */
+.crit-response-summary-wrap { padding: 8px 16px 14px; border-top: 1px solid var(--crit-border); }
+.crit-response-summary-label { display: flex; align-items: baseline; gap: 6px; padding: 6px 0; font-size: 12px; font-weight: 600; color: var(--crit-editor-fg-secondary); }
+.crit-response-optional { font-weight: 400; color: var(--crit-editor-fg-muted); }
+.crit-response-summary {
+  display: block; width: 100%; min-height: 64px;
+  resize: vertical;
+  padding: 8px 10px;
+  font: 13px/1.5 var(--crit-font-body);
+  color: var(--crit-editor-fg);
+  background: var(--crit-editor-bg);
+  border: 1px solid var(--crit-border);
+  border-radius: var(--crit-r-md);
+  transition: border-color var(--crit-dur-fast) var(--crit-ease);
+}
+.crit-response-summary::placeholder { color: var(--crit-fg-muted); }
+.crit-response-summary:focus-visible { outline: none; border-color: var(--crit-brand); box-shadow: 0 0 0 3px var(--crit-brand-subtle); }
+.crit-response-summary[aria-invalid="true"] { border-color: var(--crit-red); }
+.crit-response-error { margin-top: 6px; font-size: 12px; font-weight: 500; color: var(--crit-red); }
+.crit-response-error[hidden] { display: none; }
+
+/* Footer: submit only, right-aligned */
 .crit-response-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
+  display: flex; align-items: center; justify-content: flex-end;
+  padding: 10px 12px;
+  background: var(--crit-bg-page);
+  border-top: 1px solid var(--crit-border);
+}
+.crit-response-submit {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 6px 8px 6px 12px;
+  white-space: nowrap;
+}
+.crit-response-submit .crit-response-kbd {
+  color: color-mix(in srgb, var(--crit-fg-on-brand) 85%, transparent);
+  background: color-mix(in srgb, var(--crit-fg-on-brand) 14%, transparent);
+  border-color: color-mix(in srgb, var(--crit-fg-on-brand) 18%, transparent);
 }
 
-/* Response history at the top of the comments panel. */
+/* --- Response history: icon timeline --- */
 .crit-response-history {
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--crit-border);
   flex-shrink: 0;
   max-height: 30vh;
   overflow-y: auto;
+  padding: 12px 16px 6px;
+  border-bottom: 1px solid var(--crit-border);
 }
 .crit-response-history[hidden] { display: none; }
 .crit-response-history-heading {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 6px;
-  font-size: 12px;
-  font-weight: 600;
+  display: flex; align-items: center; gap: 6px;
+  margin-bottom: 8px;
+  font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase;
+  color: var(--crit-fg-muted);
+}
+.crit-response-history-count { font-family: var(--crit-font-mono); font-weight: 500; letter-spacing: 0; }
+.crit-response-list { position: relative; margin: 0; padding: 0; list-style: none; }
+.crit-response-item {
+  position: relative;
+  display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 10px;
+  padding-bottom: 12px;
+}
+.crit-response-item:not(:last-child)::before {
+  content: ""; position: absolute; left: 7.5px; top: 20px; bottom: 2px; width: 1px;
+  background: var(--crit-border-strong);
+}
+.crit-response-item .crit-response-icon { margin-top: 1px; }
+.crit-response-item-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;
+  min-width: 0;
+  font-size: 12px; line-height: 18px;
   color: var(--crit-editor-fg-secondary);
 }
-.crit-response-history-count {
-  font-family: var(--crit-font-mono);
-  font-weight: 500;
-  color: var(--crit-editor-fg-muted);
-}
-.crit-response-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.crit-response-item-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--crit-editor-fg);
-}
-.crit-response-state-badge {
-  padding: 1px 7px;
-  font-size: 11px;
+.crit-response-verb { color: var(--crit-editor-fg-secondary); }
+.crit-response-verb--approved,
+.crit-response-verb--changes_requested {
   font-weight: 600;
-  border: 1px solid currentcolor;
-  border-radius: 10px;
+  color: var(--crit-response-verdict);
   white-space: nowrap;
 }
-.crit-response-state-badge--approved { color: var(--crit-green); }
-.crit-response-state-badge--changes_requested { color: var(--crit-red); }
-.crit-response-state-badge--commented { color: var(--crit-editor-fg-muted); }
-.crit-response-time {
-  font-size: 11px;
-  color: var(--crit-editor-fg-muted);
-}
+.crit-response-round { font-family: var(--crit-font-mono); font-size: 11px; color: var(--crit-editor-fg-muted); white-space: nowrap; }
+.crit-response-origin, .crit-response-time { font-size: 11px; color: var(--crit-editor-fg-muted); white-space: nowrap; }
+.crit-response-time { margin-left: auto; font-variant-numeric: tabular-nums; }
 .crit-response-body {
-  margin: 4px 0 0;
-  font-size: 12px;
+  grid-column: 2;
+  margin: 3px 0 0;
+  font-size: 12px; line-height: 1.5;
   color: var(--crit-editor-fg-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .crit-response-item.is-new { animation: crit-response-slide 260ms var(--crit-ease); }
+}
+@keyframes crit-response-slide { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+.crit-response-item-head .crit-bot-label { height: 16px; padding: 0 6px; font-size: 10.5px; }
 
-/* "Pending" on the viewer's own draft comments (crit-web only). Same family
-   as the bot badge, tinted with the brand color. */
+/* --- Pending draft badge (crit-web drafts, crit local open comments) --- */
 .crit-pending-badge {
   padding: 0 5px;
-  font-family: var(--crit-font-mono);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
+  font-family: var(--crit-font-mono); font-size: 10px; font-weight: 600;
+  letter-spacing: 0.02em; text-transform: uppercase;
   color: var(--crit-brand);
   background: var(--crit-brand-subtle);
   border: 1px solid var(--crit-border);
@@ -2676,42 +2788,40 @@ html[data-theme="light"] .crit-toggle-btn--active {
   white-space: nowrap;
 }
 
-/* Draft count inside the "Submit response" button (a btn-primary), so the
-   colors are the button's, inverted. */
-.crit-response-pending-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  margin-left: 6px;
-  padding: 0 5px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  color: var(--crit-brand-cta);
-  background: var(--crit-fg-on-brand);
-  border-radius: 9px;
+/* --- Reduced motion --- */
+@media (prefers-reduced-motion: reduce) {
+  .crit-response-spinner { animation: none; border-color: var(--crit-brand); border-right-color: transparent; }
 }
-.crit-response-pending-count[hidden] { display: none; }
 
+/* --- Mobile: bottom sheet --- */
 @media (max-width: 768px) {
-  /* Bottom sheet on phones. */
-  .crit-response-dialog {
-    width: 100%;
-    max-width: none;
-    margin: auto 0 0;
-    border-radius: var(--crit-r-md) var(--crit-r-md) 0 0;
+  .crit-response-dialog:modal {
+    inset: auto 0 0 0;
+    margin: 0;
+    width: 100%; max-width: none;
+    max-height: 88vh;
+    border-bottom: 0;
+    border-radius: 12px 12px 0 0;
   }
+  .crit-response-state { grid-template-columns: 16px 1fr auto; padding-top: 6px; }
+  .crit-response-state-hint { grid-column: 2; grid-row: 2; white-space: normal; padding-bottom: 6px; }
+  .crit-response-state .crit-response-kbd { grid-column: 3; grid-row: 1; }
   .crit-response-summary { font-size: 16px; }
+  .crit-response-actions { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+  .crit-response-submit { flex: 1; }
   .crit-response-history { max-height: 25vh; }
+  /* With only min-width: 0 the control collapses under its buttons. */
+  .crit-response-control { min-width: 74px; }
 }
-
+/* --- Touch: 44px targets, no key hints --- */
 @media (pointer: coarse) {
-  .crit-response-toggle { min-width: 44px; min-height: 44px; }
-  .crit-response-state { min-height: 44px; align-items: center; }
-  .crit-response-state input { margin-top: 0; }
-  .crit-response-actions .btn { min-height: 44px; }
+  .crit-response-control { min-width: 88px; }
+  .crit-response-kbd { display: none; }
+  .crit-response-button, .crit-response-toggle { min-height: 44px; }
+  .crit-response-toggle { min-width: 44px; }
+  .crit-response-close { width: 44px; height: 44px; }
+  .crit-response-state { min-height: 48px; }
+  .crit-response-submit { min-height: 44px; padding: 0 16px; }
 }
 
 /* Outdated comments: line comments whose line the file no longer has. They
