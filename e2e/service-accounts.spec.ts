@@ -515,15 +515,25 @@ test.describe("service accounts", () => {
     await loadReview(page, review.token);
     await waitForCommentCard(page, "Bot finding");
     const card = page.locator(".comment-card").filter({ hasText: "Bot finding" });
-    await expect(card).toContainText(botName);
-    await expect(card.locator(".crit-author-badge--bot")).toHaveText("bot");
+    // GitHub style: "@name" without [bot], an outlined "bot" label read as
+    // "service account", and the full name in the title.
+    const unit = card.locator(".crit-author--bot");
+    await expect(unit).toHaveAttribute("title", `${botName} · service account`);
+    await expect(unit.locator(".comment-author-badge")).toHaveText(`@${name}`);
+    await expect(unit.locator('.crit-bot-label [aria-hidden="true"]')).toHaveText("bot");
+    await expect(unit.locator(".crit-bot-label .crit-sr-only")).toHaveText("service account");
     await expect(card).not.toContainText("Alice");
 
     // Org review list, as a member sees it
     await page.goto(`/orgs/${org.slug}/reviews`);
     const row = page.locator(`#reviews-table a[href$="/r/${review.token}"]`);
     await expect(row).toBeVisible();
-    await expect(row.locator('[data-role="bot-badge"]')).toBeVisible();
+    // The label sits in the author column, after the name without [bot].
+    const author = row.locator('[data-role="bot-author"]');
+    await expect(author).toHaveAttribute("title", `${botName} · service account`);
+    await expect(author.locator('[data-role="bot-badge"]')).toBeVisible();
+    await expect(author).toContainText(name);
+    await expect(author).not.toContainText("[bot]");
 
     // The admin page lists the account's reviews
     await page.goto(`/orgs/${org.slug}/service-accounts/${sa.service_account_id}`);

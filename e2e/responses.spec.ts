@@ -3,6 +3,7 @@ import {
   BASE_URL,
   bearer,
   createReviewAs,
+  expectHistoryItem,
   loadReview,
   loginAs,
   openCommentsPanel,
@@ -50,7 +51,7 @@ test.describe("responses", () => {
     const item = panel.locator("#responseHistory .crit-response-item");
     await expect(item).toHaveCount(1);
     await expect(item).toHaveClass(/crit-response-item--commented/);
-    await expect(item).toContainText("Rita Reviewer commented");
+    await expectHistoryItem(item, { author: "Rita Reviewer", verb: "commented" });
 
     // Everyone sees it, and it belongs to the response.
     const responses = await (await request.get(`${BASE_URL}/api/reviews/${review.token}/responses`)).json();
@@ -79,12 +80,15 @@ test.describe("responses", () => {
     const panel = await openCommentsPanel(page);
     const history = panel.locator("#responseHistory");
     await expect(history.locator(".crit-response-history-count")).toHaveText("3");
-    await expect(history.locator(".crit-response-item--changes_requested")).toContainText("Cy requested changes");
+    await expectHistoryItem(history.locator(".crit-response-item--changes_requested"), {
+      author: "Cy",
+      verb: "requested changes",
+    });
     await expect(history.locator(".crit-response-item--changes_requested .crit-response-body")).toHaveText(
       "Step two is wrong"
     );
-    await expect(history.locator(".crit-response-item--approved")).toContainText("Ana approved");
-    await expect(history.locator(".crit-response-item--commented")).toContainText("Ben commented");
+    await expectHistoryItem(history.locator(".crit-response-item--approved"), { author: "Ana", verb: "approved" });
+    await expectHistoryItem(history.locator(".crit-response-item--commented"), { author: "Ben", verb: "commented" });
     // Newest first.
     await expect(history.locator(".crit-response-item").first()).toHaveClass(/--changes_requested/);
   });
@@ -95,11 +99,38 @@ test.describe("responses", () => {
 
     await loginAs(page, owner.user_id);
     await loadReview(page, review.token);
-    await page.locator("#responseToggle").click();
-    const states = page.locator("#responseDialog input[name=state]");
-    await expect(states).toHaveCount(1);
-    await expect(states).toHaveValue("commented");
-    await page.locator("#responseDialog [data-response-cancel]").click();
+    const finish = page.locator("#finishBtn");
+    await expect(finish).toHaveAttribute("title", "Finish as Comment");
+
+    // Nothing pending, no summary: the main half opens the dialog with the error.
+    await finish.click();
+    const dialog = page.locator("#responseDialog");
+    await expect(dialog).toBeVisible();
+    const error = dialog.locator("#responseError");
+    await expect(error).toHaveText("Nothing to send yet. Write a summary or add comments first.");
+    const summary = dialog.locator("#responseSummary");
+    await expect(summary).toBeFocused();
+    await expect(summary).toHaveAttribute("aria-invalid", "true");
+    await expect(summary).toHaveAttribute("aria-describedby", "responseError");
+
+    // Approve and Request changes are disabled, with the reason.
+    await expect(dialog.locator('input[value="approved"]')).toBeDisabled();
+    await expect(dialog.locator('input[value="changes_requested"]')).toBeDisabled();
+    await expect(dialog.locator('input[value="commented"]')).toBeChecked();
+    const note = dialog.locator("#responseCreator");
+    await expect(note).toHaveText("You created this review, so you can only comment.");
+    await expect(dialog.locator("fieldset")).toHaveAttribute("aria-describedby", "responseCreator");
+
+    // A on a disabled row only flashes the reason.
+    await dialog.locator('input[value="commented"]').focus();
+    await page.keyboard.press("a");
+    await expect(note).toHaveClass(/is-flash/);
+    await expect(dialog.locator('input[value="commented"]')).toBeChecked();
+
+    await dialog.locator("[data-response-close]").click();
+    await expect(dialog).toBeHidden();
+    await expect(page.locator("#responseToggle")).toBeFocused();
+    await expect(page.locator("#responseToggle")).toHaveAttribute("aria-expanded", "false");
 
     for (const state of ["approved", "changes_requested"]) {
       const res = await request.post(`${BASE_URL}/api/reviews/${review.token}/responses`, {
@@ -113,6 +144,124 @@ test.describe("responses", () => {
       headers: bearer(owner.token),
     });
     expect(ok.status()).toBe(201);
+  });
+
+  test("one click on Finish review approves when nothing is pending", async ({ page, request }) => {
+    const owner = await seedUser(request, "Owner");
+    const reviewer = await seedUser(request, "Quinn");
+    const review = await createReviewAs(request, owner.token, { files: FILES });
+
+    await loginAs(page, reviewer.user_id);
+    await loadReview(page, review.token);
+    const finish = page.locator("#finishBtn");
+    await expect(finish).toHaveAttribute("title", "Finish as Approve");
+    await expect(page.locator("#responsePendingCount")).toBeHidden();
+    await expect(finish.locator(".crit-sr-only")).toHaveCount(0);
+    await expect(page.locator("#responseToggle")).toHaveAttribute("aria-label", "Choose a verdict");
+
+    await finish.click();
+    await expect(page.locator("#responseDialog")).toBeHidden();
+    await expect(page.locator("#critStatus")).toHaveText("Review finished: Approve.");
+
+    const panel = await openCommentsPanel(page);
+    await expectHistoryItem(panel.locator("#responseHistory .crit-response-item--approved"), {
+      author: "Quinn",
+      verb: "approved",
+    });
+    const responses = await (await request.get(`${BASE_URL}/api/reviews/${review.token}/responses`)).json();
+    expect(responses).toMatchObject([{ state: "approved", author: "Quinn", body: null }]);
+  });
+
+  test("with drafts the main half sends Comment and publishes them", async ({ page, request }) => {
+    const owner = await seedUser(request, "Owner");
+    const reviewer = await seedUser(request, "Pia");
+    const review = await createReviewAs(request, owner.token, { files: FILES });
+
+    await loginAs(page, reviewer.user_id);
+    await loadReview(page, review.token);
+    const form = await openCommentForm(page);
+    await form.locator("textarea").fill("A draft note");
+    await form.locator("[data-response-primary]").click();
+    await waitForCommentCard(page, "A draft note");
+
+    const finish = page.locator("#finishBtn");
+    await expect(page.locator("#responsePendingCount")).toHaveText("1");
+    await expect(finish).toHaveAttribute("title", "Finish as Comment");
+    await expect(finish.locator(".crit-sr-only")).toHaveText(", 1 pending comment");
+
+    await finish.click();
+    await expect(page.locator(".crit-pending-badge")).toHaveCount(0);
+    await expect(page.locator("#responsePendingCount")).toBeHidden();
+    await expect(finish).toHaveAttribute("title", "Finish as Approve");
+
+    const responses = await (await request.get(`${BASE_URL}/api/reviews/${review.token}/responses`)).json();
+    expect(responses).toMatchObject([{ state: "commented", author: "Pia" }]);
+    expect(responses[0].comment_ids).toHaveLength(1);
+  });
+
+  test("the caret opens the dialog; A/R/C pick a verdict and Cmd/Ctrl+Enter finishes", async ({ page, request }) => {
+    const owner = await seedUser(request, "Owner");
+    const reviewer = await seedUser(request, "Kai");
+    const review = await createReviewAs(request, owner.token, { files: FILES });
+
+    await loginAs(page, reviewer.user_id);
+    await loadReview(page, review.token);
+    const toggle = page.locator("#responseToggle");
+    await toggle.click();
+    const dialog = page.locator("#responseDialog");
+    await expect(dialog).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(dialog.locator("#responseDialogHeading")).toHaveText("Finish review");
+
+    // Nothing pending: Approve is preselected and focused.
+    const radio = (state: string) => dialog.locator(`input[name="state"][value="${state}"]`);
+    await expect(radio("approved")).toBeChecked();
+    await expect(radio("approved")).toBeFocused();
+
+    await page.keyboard.press("r");
+    await expect(radio("changes_requested")).toBeChecked();
+    await expect(radio("changes_requested")).toBeFocused();
+    await page.keyboard.press("c");
+    await expect(radio("commented")).toBeChecked();
+    await page.keyboard.press("a");
+    await expect(radio("approved")).toBeChecked();
+    await page.keyboard.press("c");
+
+    // Comment with nothing pending and no summary can't be sent.
+    await page.keyboard.press("ControlOrMeta+Enter");
+    const error = dialog.locator("#responseError");
+    await expect(error).toBeVisible();
+    const summary = dialog.locator("#responseSummary");
+    await expect(summary).toHaveAttribute("aria-invalid", "true");
+
+    // Letters typed in the summary don't change the verdict; typing clears the error.
+    await summary.pressSequentially("Read it all");
+    await expect(error).toBeHidden();
+    await expect(summary).not.toHaveAttribute("aria-invalid", "true");
+    await expect(radio("commented")).toBeChecked();
+
+    // Escape keeps the draft; reopening keeps the pick and the text.
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.click();
+    await expect(radio("commented")).toBeChecked();
+    await expect(summary).toHaveValue("Read it all");
+
+    await summary.focus();
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect(dialog).toBeHidden();
+
+    const panel = await openCommentsPanel(page);
+    const item = panel.locator("#responseHistory .crit-response-item--commented");
+    await expectHistoryItem(item, { author: "Kai", verb: "commented" });
+    await expect(item.locator(".crit-response-body")).toHaveText("Read it all");
+
+    // After finishing, the dialog starts fresh.
+    await toggle.click();
+    await expect(summary).toHaveValue("");
+    await expect(radio("approved")).toBeChecked();
   });
 
   test("an anonymous viewer can comment but can't respond", async ({ page, request }) => {
@@ -159,13 +308,17 @@ test.describe("responses", () => {
     const items = panel.locator("#responseHistory .crit-response-item");
     await expect(items).toHaveCount(2);
     // The history names the round from round 1 on (crit's wording).
-    const round = (n: number) => (n >= 1 ? ` round ${n}` : "");
-    await expect(items.nth(0).locator(".crit-response-item-text")).toHaveText(
-      `Rex approved${round(second.response!.review_round)}`
-    );
-    await expect(items.nth(1).locator(".crit-response-item-text")).toHaveText(
-      `Rex requested changes${round(first.response!.review_round)}`
-    );
+    const round = (n: number) => (n >= 1 ? `round ${n}` : null);
+    await expectHistoryItem(items.nth(0), {
+      author: "Rex",
+      verb: "approved",
+      round: round(second.response!.review_round),
+    });
+    await expectHistoryItem(items.nth(1), {
+      author: "Rex",
+      verb: "requested changes",
+      round: round(first.response!.review_round),
+    });
   });
 
   test("submitting a response sends one batched notification; drafts send none", async ({ page, request }) => {

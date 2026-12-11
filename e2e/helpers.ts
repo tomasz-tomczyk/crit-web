@@ -710,8 +710,8 @@ export async function openCommentsPanel(page: Page) {
 }
 
 /**
- * Submits a response from the review page's "Submit response" dialog.
- * `stateLabel`: "Comment", "Approve" or "Request changes".
+ * Finishes a review from the "Finish review" dialog (the caret half of the
+ * header control). `stateLabel`: "Comment", "Approve" or "Request changes".
  */
 export async function submitResponseViaUI(
   page: Page,
@@ -722,9 +722,23 @@ export async function submitResponseViaUI(
   const dialog = page.locator("#responseDialog");
   await expect(dialog).toBeVisible();
   if (summary) await dialog.locator("#responseSummary").fill(summary);
-  await dialog.locator(".crit-response-state", { hasText: stateLabel }).locator("input").check();
+  // The radios are visually hidden; the row is the click target.
+  const row = dialog.locator(".crit-response-state", { hasText: stateLabel });
+  await row.click();
+  await expect(row.locator("input")).toBeChecked();
   await dialog.locator("#responseSubmit").click();
   await expect(dialog).toBeHidden();
+}
+
+/** Checks one response history entry: author, verb and (optional) round. */
+export async function expectHistoryItem(
+  item: Locator,
+  { author, verb, round }: { author: string; verb: string; round?: string | null }
+) {
+  await expect(item.locator(".crit-author-name")).toHaveText(author);
+  await expect(item.locator(".crit-response-verb")).toHaveText(verb);
+  if (round === null) await expect(item.locator(".crit-response-round")).toHaveCount(0);
+  else if (round !== undefined) await expect(item.locator(".crit-response-round")).toHaveText(round);
 }
 
 // ---- Webhooks and notifications (dev/test seed endpoints) -------------------
