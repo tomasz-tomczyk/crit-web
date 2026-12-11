@@ -3,6 +3,7 @@ import {
   BASE_URL,
   bearer,
   createReviewAs,
+  expectHistoryItem,
   loadReview,
   loginAs,
   openCommentsPanel,
@@ -89,9 +90,10 @@ test.describe("draft comments", () => {
       await expect(authorPage.locator("#responsePendingCount")).toBeHidden();
 
       const viewerPanel = await openCommentsPanel(viewerPage);
-      await expect(viewerPanel.locator("#responseHistory .crit-response-item--approved")).toContainText(
-        "Dana Drafter approved"
-      );
+      await expectHistoryItem(viewerPanel.locator("#responseHistory .crit-response-item--approved"), {
+        author: "Dana Drafter",
+        verb: "approved",
+      });
 
       const after = await commentsAs({});
       expect(after.map((c) => c.body).sort()).toEqual(["Published meanwhile", "Secret draft one", "Secret draft two"]);
