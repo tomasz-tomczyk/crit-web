@@ -271,7 +271,8 @@
         </button>
         <div class="crit-split-btn" id="prompt-split-btn">
           <button
-            class="btn btn-primary crit-split-btn-main"
+            type="button"
+            class="btn crit-split-btn-main"
             phx-click={
               JS.push("set_prompt_mode", value: %{mode: "local"})
               |> JS.show(to: "#crit-prompt-panel", display: "flex")
@@ -280,18 +281,13 @@
             Get prompt
           </button>
           <button
-            class="btn btn-primary crit-split-btn-caret"
+            type="button"
+            class="btn crit-split-btn-caret"
             phx-click={JS.toggle(to: "#prompt-dropdown")}
-            aria-label="More prompt options"
+            aria-label="Prompt options"
           >
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-              <path
-                d="M3 5l3 3 3-3"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+              <path d="M4.427 7.427l3.396 3.396a.25.25 0 0 0 .354 0l3.396-3.396A.25.25 0 0 0 11.396 7H4.604a.25.25 0 0 0-.177.427z" />
             </svg>
           </button>
           <div id="prompt-dropdown" class="crit-split-dropdown" style="display:none">
@@ -322,6 +318,332 @@
               </span>
             </button>
           </div>
+        </div>
+        <%!-- Finish review (crit's Finish control, same markup and classes).
+          Signed-in readers only (D4). The main half finishes at once with the
+          default verdict; the caret opens the dialog. The review's creator may
+          only comment (D5). --%>
+        <div
+          :if={@response_states != []}
+          class="crit-response-control"
+          id="responseControl"
+          phx-hook=".ResponseControl"
+          data-pending={@draft_count}
+          data-creator={to_string(response_creator?(@response_states))}
+        >
+          <script :type={Phoenix.LiveView.ColocatedHook} name=".ResponseControl">
+            // Finish review: one click on the main half sends the default
+            // verdict; the caret opens the dialog (verdict, summary, keys).
+            // Default: the creator always Comment; nothing pending -> Approve;
+            // else Comment. Comment and Request changes need a draft or a summary.
+            const KEYS = { a: "approved", r: "changes_requested", c: "commented" }
+            const LABELS = { approved: "Approve", changes_requested: "Request changes", commented: "Comment" }
+
+            export default {
+              mounted() {
+                this.picked = false
+                this.busy = false
+                const q = (sel) => this.el.querySelector(sel)
+                this.dialog = q("dialog")
+                this.form = q("form")
+                this.toggle = q("[data-response-open]")
+                this.summary = q("textarea")
+                this.error = q(".crit-response-error")
+                this.note = q(".crit-response-creator-note")
+
+                const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent)
+                const mod = q(".crit-response-mod")
+                if (mod && !mac) mod.textContent = "Ctrl ↵"
+
+                this.onClick = (e) => {
+                  if (e.target.closest("[data-response-quick]")) this.quickFinish()
+                  else if (e.target.closest("[data-response-open]")) this.open(false)
+                  else if (e.target.closest("[data-response-close]") || e.target === this.dialog) this.dialog.close()
+                }
+                this.onChange = (e) => {
+                  if (e.target.name === "state") { this.picked = true; this.hideError() }
+                }
+                this.onInput = (e) => { if (e.target === this.summary) this.hideError() }
+                this.onSubmit = (e) => { e.preventDefault(); this.submitDialog() }
+                this.onKey = (e) => this.handleKey(e)
+                // `close` doesn't bubble: listen in the capture phase.
+                this.onClose = (e) => {
+                  if (e.target !== this.dialog) return
+                  this.toggle.setAttribute("aria-expanded", "false")
+                  this.toggle.focus()
+                }
+                this.el.addEventListener("click", this.onClick)
+                this.el.addEventListener("change", this.onChange)
+                this.el.addEventListener("input", this.onInput)
+                this.el.addEventListener("submit", this.onSubmit)
+                this.el.addEventListener("close", this.onClose, true)
+                this.dialog.addEventListener("keydown", this.onKey)
+                this.selectDefault()
+              },
+              destroyed() {
+                this.el.removeEventListener("click", this.onClick)
+                this.el.removeEventListener("change", this.onChange)
+                this.el.removeEventListener("input", this.onInput)
+                this.el.removeEventListener("submit", this.onSubmit)
+                this.el.removeEventListener("close", this.onClose, true)
+                this.dialog.removeEventListener("keydown", this.onKey)
+              },
+              pending() { return parseInt(this.el.dataset.pending || "0", 10) || 0 },
+              creator() { return this.el.dataset.creator === "true" },
+              defaultState() {
+                if (this.creator()) return "commented"
+                return this.pending() === 0 ? "approved" : "commented"
+              },
+              radio(state) { return this.form.querySelector(`input[name="state"][value="${state}"]`) },
+              checked() { return this.form.querySelector('input[name="state"]:checked') },
+              selectDefault() { const r = this.radio(this.defaultState()); if (r) r.checked = true },
+              hasSomethingToSend(state, body) {
+                return state === "approved" || this.pending() > 0 || body.trim() !== ""
+              },
+              showError() {
+                this.error.hidden = false
+                this.summary.setAttribute("aria-invalid", "true")
+                this.summary.setAttribute("aria-describedby", this.error.id)
+                this.summary.focus()
+              },
+              hideError() {
+                this.error.hidden = true
+                this.summary.removeAttribute("aria-invalid")
+                this.summary.removeAttribute("aria-describedby")
+              },
+              open(withError) {
+                if (!this.picked) this.selectDefault()
+                if (!this.dialog.open) this.dialog.showModal()
+                this.toggle.setAttribute("aria-expanded", "true")
+                if (withError) this.showError()
+                else this.checked()?.focus()
+              },
+              quickFinish() {
+                if (this.busy) return
+                const state = this.defaultState()
+                // Only the creator with nothing pending gets here.
+                if (!this.hasSomethingToSend(state, "")) return this.open(true)
+                this.send(state, "")
+              },
+              submitDialog() {
+                if (this.busy) return
+                const state = this.checked()?.value || this.defaultState()
+                const body = this.summary.value
+                if (!this.hasSomethingToSend(state, body)) return this.showError()
+                this.send(state, body)
+              },
+              send(state, body) {
+                this.busy = true
+                this.pushEvent("submit_response", { state, body }, (reply) => {
+                  this.busy = false
+                  if (!reply || !reply.ok) {
+                    if (reply && reply.code === "nothing_to_send") this.open(true)
+                    return
+                  }
+                  this.summary.value = ""
+                  this.picked = false
+                  this.hideError()
+                  if (this.dialog.open) this.dialog.close()
+                  // The server cleared the drafts; the patch may not be in yet.
+                  this.el.dataset.pending = "0"
+                  this.selectDefault()
+                  // Screen readers hear it from the page's status region.
+                  const status = document.getElementById("critStatus")
+                  if (status && reply.message) status.textContent = reply.message
+                })
+              },
+              handleKey(e) {
+                // The page's own shortcuts must not run under the modal.
+                e.stopPropagation()
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault()
+                  return this.submitDialog()
+                }
+                const inRadio = e.target.matches && e.target.matches('input[name="state"]')
+                if (e.key === "Enter" && inRadio && !e.shiftKey && !e.altKey) {
+                  e.preventDefault()
+                  return this.submitDialog()
+                }
+                if (e.target === this.summary || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+                const state = KEYS[e.key.toLowerCase()]
+                if (!state) return
+                e.preventDefault()
+                const r = this.radio(state)
+                if (!r) return
+                if (r.disabled) {
+                  if (this.note) {
+                    this.note.classList.remove("is-flash")
+                    void this.note.offsetWidth
+                    this.note.classList.add("is-flash")
+                  }
+                  return
+                }
+                r.checked = true
+                r.focus()
+                this.picked = true
+                this.hideError()
+              }
+            }
+          </script>
+          <button
+            type="button"
+            class="btn btn-primary crit-response-button"
+            id="finishBtn"
+            data-response-quick
+            aria-controls="responseDialog"
+            title={"Finish as #{response_state_label(default_response_state(@response_states, @draft_count))}"}
+          >
+            <span class="crit-response-button-label">Finish review</span>
+            <span
+              class="crit-response-counter"
+              id="responsePendingCount"
+              aria-hidden="true"
+              hidden={@draft_count == 0}
+            >
+              {@draft_count}
+            </span>
+            <span :if={@draft_count > 0} class="crit-sr-only">{pending_sr_text(@draft_count)}</span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary crit-response-toggle"
+            id="responseToggle"
+            data-response-open
+            aria-controls="responseDialog"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            aria-label="Choose a verdict"
+            title="Choose a verdict"
+          >
+            <svg
+              class="crit-response-caret"
+              viewBox="0 0 16 16"
+              width="12"
+              height="12"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <path d="M4.427 7.427l3.396 3.396a.25.25 0 0 0 .354 0l3.396-3.396A.25.25 0 0 0 11.396 7H4.604a.25.25 0 0 0-.177.427z" />
+            </svg>
+          </button>
+          <%!-- phx-update="ignore": the hook owns the picked verdict and the
+            summary; a patch must not reset them. --%>
+          <dialog
+            class="crit-response-dialog"
+            id="responseDialog"
+            aria-labelledby="responseDialogHeading"
+            phx-update="ignore"
+            phx-mounted={JS.ignore_attributes(["open"])}
+          >
+            <form class="crit-response-form" id="responseForm" method="dialog" novalidate>
+              <div class="crit-response-header">
+                <h2 class="crit-response-heading" id="responseDialogHeading">Finish review</h2>
+                <button
+                  type="button"
+                  class="crit-response-close"
+                  data-response-close
+                  aria-label="Close"
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    width="16"
+                    height="16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M4 4l8 8M12 4l-8 8" />
+                  </svg>
+                </button>
+              </div>
+
+              <fieldset
+                class="crit-response-states"
+                role="radiogroup"
+                aria-labelledby="responseLegend"
+                aria-describedby={response_creator?(@response_states) && "responseCreator"}
+              >
+                <legend class="crit-response-states-legend" id="responseLegend">
+                  Verdict
+                </legend>
+                <label
+                  :for={{state, key} <- [approved: "A", changes_requested: "R", commented: "C"]}
+                  class={"crit-response-state crit-response-state--#{state}"}
+                >
+                  <input
+                    type="radio"
+                    name="state"
+                    value={state}
+                    aria-keyshortcuts={key}
+                    aria-describedby={"responseHint-#{state}"}
+                    checked={state == default_response_state(@response_states, @draft_count)}
+                    disabled={state not in @response_states}
+                  />
+                  <.response_icon state={state} />
+                  <span class="crit-response-state-label">{response_state_label(state)}</span>
+                  <span class="crit-response-state-hint" id={"responseHint-#{state}"}>
+                    {response_state_hint(state)}
+                  </span>
+                  <kbd class="crit-response-kbd" aria-hidden="true">{key}</kbd>
+                </label>
+                <p
+                  :if={response_creator?(@response_states)}
+                  class="crit-response-creator-note"
+                  id="responseCreator"
+                >
+                  <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                    <rect
+                      x="3"
+                      y="7"
+                      width="10"
+                      height="7"
+                      rx="1.5"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                    />
+                    <path
+                      d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                    />
+                  </svg>
+                  <span>You created this review, so you can only comment.</span>
+                </p>
+              </fieldset>
+
+              <div class="crit-response-summary-wrap">
+                <label class="crit-response-summary-label" for="responseSummary">
+                  Summary <span class="crit-response-optional">optional</span>
+                </label>
+                <textarea
+                  class="crit-response-summary"
+                  id="responseSummary"
+                  name="body"
+                  rows="3"
+                  placeholder="Leave a comment"
+                ></textarea>
+                <p class="crit-response-error" id="responseError" hidden>
+                  Nothing to send yet. Write a summary or add comments first.
+                </p>
+              </div>
+
+              <div class="crit-response-actions">
+                <button
+                  type="submit"
+                  class="btn btn-primary crit-response-submit"
+                  id="responseSubmit"
+                  aria-keyshortcuts="Meta+Enter Control+Enter"
+                >
+                  Finish review
+                  <kbd class="crit-response-kbd crit-response-mod" aria-hidden="true">⌘↵</kbd>
+                </button>
+              </div>
+            </form>
+          </dialog>
         </div>
       </div>
     </div>

@@ -5,6 +5,7 @@ import { installDocumentSanitizer, sanitizeRenderedHtml } from "./document-html"
 import { applyAutoTextDirection } from "./text-direction"
 import { copyText } from "./clipboard"
 import { authorHandle, withBotLabel } from "./author-badge"
+import { appendPendingBadge, appendResponse, buildHistorySection, buildSubmitButtons, hasPendingComments, primaryMode, renderHistory, syncPrimaryLabels, upsertComments } from "./responses"
 import { suggestionOriginalLines } from "./suggestion-original-lines"
 import {
   commentMd,
@@ -4328,6 +4329,7 @@ function createCommentElement(comment, ctx) {
       (isOwn ? (ctx.displayName || "You") : (comment.author_identity || "?").slice(0, 20))
     headerLeft.appendChild(author)
   }
+  appendPendingBadge(headerLeft, comment)
 
   if (comment.review_round >= 1) {
     const roundBadge = document.createElement("span")
@@ -4463,7 +4465,7 @@ function createCommentForm(formObj, ctx) {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault()
       e.stopPropagation()
-      submitNewComment(textarea.value, formObj, ctx)
+      submitNewComment(textarea.value, formObj, ctx, primaryMode(ctx.canRespond))
     } else if (e.key === "Escape") {
       e.preventDefault()
       e.stopPropagation()
@@ -4499,14 +4501,9 @@ function createCommentForm(formObj, ctx) {
   cancelBtn.textContent = "Cancel"
   cancelBtn.addEventListener("click", () => cancelComment(formObj, ctx))
 
-  const submitBtn = document.createElement("button")
-  submitBtn.className = "btn btn-sm btn-primary"
-  submitBtn.textContent = "Comment"
-  submitBtn.addEventListener("click", () => submitNewComment(textarea.value, formObj, ctx))
-
   actions.appendChild(leftGroup)
   actions.appendChild(cancelBtn)
-  actions.appendChild(submitBtn)
+  actions.append(...newCommentButtons(textarea, formObj, ctx))
   form.appendChild(header)
   form.appendChild(templateBar)
   form.appendChild(textarea)
@@ -4590,7 +4587,8 @@ function createInlineEditor(comment, formObj, ctx) {
 // The add_comment payload for `body` on what `formObj` points at.
 // `review_round` is the round this page rendered: the server rejects a line
 // comment when the author has shared a newer round since.
-function newCommentPayload(body, formObj, ctx) {
+// `mode` ("pending" | "single") is sent only to readers who can respond.
+function newCommentPayload(body, formObj, ctx, mode) {
   const payload = {
     body: body.trim(),
     file_path: formObj.filePath || null,
@@ -4603,14 +4601,25 @@ function newCommentPayload(body, formObj, ctx) {
   }
   if (formObj.quote) payload.quote = formObj.quote
   if (formObj.quoteOffset != null) payload.quote_offset = formObj.quoteOffset
+  if (mode && ctx.canRespond) payload.mode = mode
   return payload
 }
 
-function submitNewComment(body, formObj, ctx) {
+// The submit buttons of a new-comment form: "Comment" for anonymous readers,
+// "Add single comment" + "Start a response" / "Add to response" otherwise.
+function newCommentButtons(textarea, formObj, ctx) {
+  return buildSubmitButtons({
+    canRespond: ctx.canRespond,
+    hasPending: hasPendingComments(ctx.comments),
+    submit: (mode) => submitNewComment(textarea.value, formObj, ctx, mode),
+  })
+}
+
+function submitNewComment(body, formObj, ctx, mode) {
   if (!body.trim() || formObj.submitting) return
   rememberKeyboardFocusFromForm(ctx, formObj)
   setFormSubmitting(ctx, formObj, true)
-  pushCommentMutation(ctx, "add_comment", newCommentPayload(body, formObj, ctx), {
+  pushCommentMutation(ctx, "add_comment", newCommentPayload(body, formObj, ctx, mode), {
     onSuccess: () => {
       clearDraft(ctx.reviewToken, formObj)
       removeForm(ctx, formObj.formKey)
@@ -4896,6 +4905,7 @@ function createResolvedElement(comment, ctx) {
     authorBadge.textContent = authorHandle(comment)
     headerLeft.appendChild(withBotLabel(authorBadge, comment))
   }
+  appendPendingBadge(headerLeft, comment)
   if (comment.review_round >= 1) {
     const roundBadge = document.createElement('span')
     const rc = comment.review_round === ctx.reviewRound ? ' round-current' : comment.review_round === ctx.reviewRound - 1 ? ' round-latest' : ''
@@ -5169,7 +5179,7 @@ function renderCommentFormUI(ctx, formObj) {
   }
   function submitForm() {
     if (isEdit) submitEditComment(formObj.editingId, textarea.value, formObj, ctx)
-    else submitNewComment(textarea.value, formObj, ctx)
+    else submitNewComment(textarea.value, formObj, ctx, primaryMode(ctx.canRespond))
   }
   textarea.addEventListener('keydown', function(e) {
     e.stopPropagation()
@@ -5190,12 +5200,16 @@ function renderCommentFormUI(ctx, formObj) {
   cancelBtn.className = 'btn btn-sm'
   cancelBtn.textContent = 'Cancel'
   cancelBtn.addEventListener('click', () => cancelComment(formObj, ctx))
-  const submitBtn = document.createElement('button')
-  submitBtn.className = 'btn btn-sm btn-primary'
-  submitBtn.textContent = isEdit ? 'Save' : 'Comment'
-  submitBtn.addEventListener('click', submitForm)
   actions.appendChild(cancelBtn)
-  actions.appendChild(submitBtn)
+  if (isEdit) {
+    const submitBtn = document.createElement('button')
+    submitBtn.className = 'btn btn-sm btn-primary'
+    submitBtn.textContent = 'Save'
+    submitBtn.addEventListener('click', submitForm)
+    actions.appendChild(submitBtn)
+  } else {
+    actions.append(...newCommentButtons(textarea, formObj, ctx))
+  }
   form.appendChild(actions)
 
   wrapper.appendChild(form)
@@ -6348,6 +6362,11 @@ export const DocumentRenderer = {
       </div>
       <div class="comments-panel-body"></div>
     `
+    // Response history sits between the header and the comment list.
+    ctx._responseHistory = buildHistorySection()
+    commentsPanel.insertBefore(ctx._responseHistory, commentsPanel.querySelector('.comments-panel-body'))
+    renderHistory(ctx._responseHistory, ctx.responses)
+
     // Track active filter: 'all', 'open', 'resolved'
     ctx._commentsActiveFilter = 'all'
 
@@ -6454,7 +6473,7 @@ export const DocumentRenderer = {
       }
     })
 
-    ctx.handleEvent("init", async ({ comments, display_name, files, can_comment, is_admin, review_round }) => {
+    ctx.handleEvent("init", async ({ comments, display_name, files, can_comment, is_admin, review_round, responses, can_respond }) => {
       // The code renderer and each document's fence grammars load before the
       // first build, so code and fences paint highlighted (crit does the
       // same while loading files). Both resolve (plain text) on failure.
@@ -6465,6 +6484,9 @@ export const DocumentRenderer = {
       ctx.comments = comments
       ctx.canComment = can_comment !== false
       ctx.isAdmin = is_admin === true
+      ctx.canRespond = can_respond === true
+      ctx.responses = Array.isArray(responses) ? responses : []
+      renderHistory(ctx._responseHistory, ctx.responses)
       setFileHints(files)
       await loadPierre()
       await primeFences(ctx, (files || []).filter(f => !isCodeFile(f.path)).map(f => f.content))
@@ -6545,6 +6567,7 @@ export const DocumentRenderer = {
       updateCommentCount(ctx)
       updateTreeBadge(ctx, comment.file_path)
       rerenderPanel(ctx)
+      syncPrimaryLabels(document, hasPendingComments(ctx.comments))
     }))
 
     ctx.handleEvent("comment_updated", ({ id, body, updated_at }) => preservingReplyFocus(() => {
@@ -6573,6 +6596,7 @@ export const DocumentRenderer = {
       updateCommentCount(ctx)
       updateTreeBadge(ctx, comment.file_path)
       rerenderPanel(ctx)
+      syncPrimaryLabels(document, hasPendingComments(ctx.comments))
     }))
 
     ctx.handleEvent("comment_resolved", ({ id, resolved }) => preservingReplyFocus(() => {
@@ -6673,6 +6697,23 @@ export const DocumentRenderer = {
       }
       render(ctx)
       rerenderPanel(ctx)
+      syncPrimaryLabels(document, hasPendingComments(ctx.comments))
+    }))
+
+    // A response was submitted (by anyone). Its comments replace the
+    // submitter's drafts, or appear for the first time for everyone else.
+    ctx.handleEvent("response_submitted", ({ response, comments }) => preservingReplyFocus(() => {
+      ctx.comments = upsertComments(ctx.comments, comments)
+      if (ctx.multiFile) {
+        for (const f of ctx.files) {
+          f.comments = ctx.comments.filter(c => c.file_path === f.path)
+        }
+      }
+      ctx.responses = appendResponse(ctx.responses, response)
+      renderHistory(ctx._responseHistory, ctx.responses, response && response.id)
+      render(ctx)
+      rerenderPanel(ctx)
+      syncPrimaryLabels(document, hasPendingComments(ctx.comments))
     }))
 
     ctx.handleEvent("round_diff_updated", async ({ enabled, snapshots }) => {
@@ -6829,7 +6870,7 @@ export const DocumentRenderer = {
     // one step, as `c` then typing the template would. No form opens, and the
     // drafts of open forms on the same lines stay untouched.
     const submitTemplate = (form, text) => {
-      pushCommentMutation(ctx, "add_comment", newCommentPayload(text, form, ctx), {
+      pushCommentMutation(ctx, "add_comment", newCommentPayload(text, form, ctx, primaryMode(ctx.canRespond)), {
         onSuccess: () => render(ctx),
       })
     }

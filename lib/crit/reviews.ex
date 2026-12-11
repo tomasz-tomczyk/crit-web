@@ -7,6 +7,7 @@ defmodule Crit.Reviews do
     DisplayName,
     Repo,
     Review,
+    ReviewResponse,
     Comment,
     Notifications,
     ReviewRoundSnapshot,
@@ -52,20 +53,20 @@ defmodule Crit.Reviews do
 
   defp fallback_filename(_review), do: "Review"
 
-  @doc "Fetch a review by its token, preloading comments sorted by start_line."
-  def get_by_token(token) do
+  @doc """
+  Fetch a review by its token, preloading the comments `scope` may see (see
+  `visible_comments/2`), sorted by start_line. Without a scope only published
+  comments are loaded: drafts never leave through a caller that forgot to
+  pass one.
+  """
+  def get_by_token(token, scope \\ %Scope{}) do
     review =
       Repo.one(
         from r in Review,
           where: r.token == ^token,
           preload: [
             :user,
-            comments:
-              ^from(c in Comment,
-                where: is_nil(c.parent_id),
-                order_by: [asc: c.start_line, asc: c.end_line, asc: c.inserted_at],
-                preload: [:user, replies: [:user]]
-              )
+            comments: ^root_comments_query(scope)
           ]
       )
 
@@ -97,17 +98,62 @@ defmodule Crit.Reviews do
     :ok
   end
 
-  @doc "List all comments for a review, ordered by start_line."
-  def list_comments(%Review{id: id}), do: list_comments(id)
+  @doc """
+  List the top-level comments of a review that `scope` may see (see
+  `visible_comments/2`), with replies, ordered by start_line. Without a scope
+  only published comments are returned.
+  """
+  def list_comments(review, scope \\ %Scope{})
 
-  def list_comments(review_id) when is_binary(review_id) do
-    Repo.all(
-      from c in Comment,
-        where: c.review_id == ^review_id and is_nil(c.parent_id),
-        order_by: [asc: c.start_line, asc: c.end_line, asc: c.inserted_at],
-        preload: [:user, replies: [:user]]
-    )
+  def list_comments(%Review{id: id}, scope), do: list_comments(id, scope)
+
+  def list_comments(review_id, %Scope{} = scope) when is_binary(review_id) do
+    Repo.all(from c in root_comments_query(scope), where: c.review_id == ^review_id)
   end
+
+  defp root_comments_query(%Scope{} = scope) do
+    from(c in Comment,
+      where: is_nil(c.parent_id),
+      order_by: [asc: c.start_line, asc: c.end_line, asc: c.inserted_at],
+      preload: [:user, replies: [:user]]
+    )
+    |> visible_comments(scope)
+  end
+
+  @doc """
+  Narrows a `Crit.Comment` query to the rows `scope` may read: every
+  published comment, plus the scope's own drafts (`pending = true`). A draft
+  is visible only to its author until the author submits a response.
+
+  Every reader of comments goes through this (the review page, the comments
+  API, exports, the share-payload carry-forward excepted, which works on
+  rows, not readers). Anonymous visitors can't write drafts, so they see
+  published comments only. Replies are never pending; they are hidden with
+  their draft parent because readers load replies through visible roots.
+  """
+  def visible_comments(query, %Scope{service_account: %ServiceAccount{id: sa_id}}) do
+    where(query, [c], not c.pending or c.service_account_id == ^sa_id)
+  end
+
+  def visible_comments(query, %Scope{user: %User{id: user_id}}) do
+    where(query, [c], not c.pending or c.user_id == ^user_id)
+  end
+
+  def visible_comments(query, %Scope{}), do: where(query, [c], not c.pending)
+
+  # Single-row lookups (reply, resolve) treat a draft `scope` didn't write
+  # as missing.
+  defp check_not_hidden_draft(%Comment{pending: false}, _scope), do: :ok
+
+  defp check_not_hidden_draft(%Comment{} = comment, %Scope{} = scope) do
+    if own_draft?(scope, comment), do: :ok, else: {:error, :not_found}
+  end
+
+  defp own_draft?(%Scope{service_account: %ServiceAccount{id: sa_id}}, %Comment{} = c),
+    do: c.service_account_id == sa_id
+
+  defp own_draft?(%Scope{user: %User{id: user_id}}, %Comment{} = c), do: c.user_id == user_id
+  defp own_draft?(%Scope{}, %Comment{}), do: false
 
   @doc """
   Create a comment for a review within the given scope.
@@ -127,11 +173,22 @@ defmodule Crit.Reviews do
       with `{:error, :stale_round}`: its line numbers point into the old text.
       Comments with no line numbers (file/review scope, or a preview DOM
       anchor) are saved. Omit it to skip the check.
+    * `:pending` — save a draft, visible only to its author until they submit
+      a response (`submit_response/3`). Only callers that can respond (see
+      `can_respond?/1`) may write drafts; others get `{:error, :cannot_respond}`.
+      Drafts send no notifications.
   """
   def create_comment(%Scope{} = scope, %Review{} = review, attrs, opts \\ []) do
-    with :ok <- check_comment_policy(scope, review) do
+    with :ok <- check_comment_policy(scope, review),
+         :ok <- check_draft_author(scope, Keyword.get(opts, :pending, false)) do
       do_create_comment(scope, review, attrs, opts)
     end
+  end
+
+  defp check_draft_author(_scope, false), do: :ok
+
+  defp check_draft_author(scope, true) do
+    if can_respond?(scope), do: :ok, else: {:error, :cannot_respond}
   end
 
   defp do_create_comment(%Scope{} = scope, %Review{} = review, attrs, opts) do
@@ -148,6 +205,9 @@ defmodule Crit.Reviews do
     |> Ecto.Multi.run(:statistics, &Statistics.increment_comment/2)
     |> Repo.transaction()
     |> case do
+      {:ok, %{comment: %Comment{pending: true} = comment}} ->
+        {:ok, comment}
+
       {:ok, %{comment: comment, review: current}} ->
         Notifications.record_activity(scope, current, comment)
         {:ok, comment}
@@ -199,6 +259,7 @@ defmodule Crit.Reviews do
     |> Ecto.Changeset.put_change(:user_id, user_id)
     |> Ecto.Changeset.put_change(:service_account_id, Scope.service_account_id(scope))
     |> Ecto.Changeset.put_change(:review_round, review.review_round)
+    |> Ecto.Changeset.put_change(:pending, Keyword.get(opts, :pending, false))
     |> then(fn cs ->
       if file_path, do: Ecto.Changeset.put_change(cs, :file_path, file_path), else: cs
     end)
@@ -487,6 +548,7 @@ defmodule Crit.Reviews do
           files_attrs,
           comments_attrs,
           review_comments_attrs,
+          Keyword.get(opts, :responses),
           scope,
           total_bytes,
           total_lines
@@ -616,6 +678,7 @@ defmodule Crit.Reviews do
          files_attrs,
          comments_attrs,
          review_comments_attrs,
+         responses_attrs,
          %Scope{} = actor,
          total_bytes,
          total_lines
@@ -642,6 +705,9 @@ defmodule Crit.Reviews do
         :ok -> {:ok, :ok}
         error -> error
       end
+    end)
+    |> Ecto.Multi.run(:responses, fn _repo, %{review: review} ->
+      {:ok, import_responses(review, responses_attrs, actor)}
     end)
     |> Repo.transaction()
     |> case do
@@ -726,6 +792,9 @@ defmodule Crit.Reviews do
             {:error, _} = error -> error
           end
         end)
+        |> Ecto.Multi.run(:responses, fn _repo, _changes ->
+          {:ok, import_responses(review, payload["responses"], scope)}
+        end)
         |> Ecto.Multi.update(:review, upsert_review_changeset(review, review_changes, cli_args))
         |> Repo.transaction()
         |> case do
@@ -752,11 +821,15 @@ defmodule Crit.Reviews do
           end)
 
         multi =
-          Ecto.Multi.run(multi, :comments, fn _repo, _changes ->
+          multi
+          |> Ecto.Multi.run(:comments, fn _repo, _changes ->
             case apply_comment_payload(review, payload, files, scope) do
               :ok -> {:ok, :ok}
               {:error, _} = error -> error
             end
+          end)
+          |> Ecto.Multi.run(:responses, fn _repo, _changes ->
+            {:ok, import_responses(review, payload["responses"], scope)}
           end)
 
         multi =
@@ -892,12 +965,15 @@ defmodule Crit.Reviews do
   end
 
   # Missing `comments` keeps the stored rows. A content change then slides
-  # line comments onto the new file. A present list, including [], replaces.
+  # line comments onto the new file. A present list, including [], replaces
+  # the published comments. Drafts are never in a payload (the CLI can't see
+  # them), so they are kept either way and slide onto the new file like
+  # stored comments do (D11).
   defp apply_comment_payload(review, payload, files, %Scope{} = actor) do
     if is_list(payload["comments"]) do
       with :ok <- replace_comments(review, payload["comments"], actor, files) do
-        # For a service account, the comments it may not change were kept:
-        # move their lines onto the new text.
+        # Drafts, and for a service account the comments it may not change,
+        # were kept: move their lines onto the new text.
         carry_stored_comments(review, files, kept_by: actor)
       end
     else
@@ -1110,7 +1186,16 @@ defmodule Crit.Reviews do
   defp replace_comments(review, new_comments, %Scope{} = actor, new_files) do
     files_by_path = Map.new(new_files, fn file -> {file["path"], file["content"] || ""} end)
 
-    stored = Repo.all(from c in Comment, where: c.review_id == ^review.id)
+    # Drafts and the replies under them are never in a payload (the CLI
+    # can't see them): they are not matched, changed or deleted here.
+    draft_ids = from(d in Comment, where: d.review_id == ^review.id and d.pending, select: d.id)
+
+    stored =
+      Repo.all(
+        from c in Comment,
+          where: c.review_id == ^review.id and not c.pending,
+          where: is_nil(c.parent_id) or c.parent_id not in subquery(draft_ids)
+      )
 
     # A service account may only change what it wrote (comments and
     # replies). Everything else on the review is kept as it is, whatever
@@ -1123,7 +1208,9 @@ defmodule Crit.Reviews do
 
     Repo.delete_all(
       from c in Comment,
-        where: c.review_id == ^review.id and c.id not in ^matched_ids(plan),
+        where:
+          c.review_id == ^review.id and c.id not in ^matched_ids(plan) and not c.pending and
+            (is_nil(c.parent_id) or c.parent_id not in subquery(draft_ids)),
         where: ^replaceable_filter(actor)
     )
 
@@ -1339,7 +1426,7 @@ defmodule Crit.Reviews do
   # (the sharer) may replace every comment, as before.
   defp foreign_comments(review, %Scope{service_account: %ServiceAccount{id: sa_id}}) do
     from(c in Comment,
-      where: c.review_id == ^review.id,
+      where: c.review_id == ^review.id and not c.pending,
       where: is_nil(c.service_account_id) or c.service_account_id != ^sa_id
     )
     |> Repo.all()
@@ -1356,12 +1443,16 @@ defmodule Crit.Reviews do
 
   defp replaceable_filter(%Scope{}), do: dynamic(true)
 
-  # The comments a replace left in place: for a service account, the
-  # comments it didn't write. A person's replace keeps none.
+  # The comments a replace left in place: drafts, and for a service account
+  # the comments it didn't write.
   defp kept_filter(%Scope{service_account: %ServiceAccount{id: sa_id}}),
-    do: dynamic([c], is_nil(c.service_account_id) or c.service_account_id != ^sa_id)
+    do:
+      dynamic(
+        [c],
+        c.pending or is_nil(c.service_account_id) or c.service_account_id != ^sa_id
+      )
 
-  defp kept_filter(%Scope{}), do: dynamic(false)
+  defp kept_filter(%Scope{}), do: dynamic([c], c.pending)
 
   # A payload entry names a stored comment by its `web_id` (the crit-web id
   # that `crit fetch` keeps), its `external_id`, or an `id` equal to the
@@ -2003,9 +2094,12 @@ defmodule Crit.Reviews do
   # That lets an ORDER BY + LIMIT walk an index on reviews and stop early
   # instead of aggregating every matching review first.
   defp review_summaries_query(filter) do
+    # Published comments only: a list is not per-reader, and drafts are
+    # private to their authors. Replies are never pending, but a reply in a
+    # draft thread is still counted; that's rare and only off by a few.
     comment_count_subquery =
       from(c in Comment,
-        where: c.review_id == parent_as(:review).id,
+        where: c.review_id == parent_as(:review).id and not c.pending,
         select: %{count: count(c.id)}
       )
 
@@ -2196,6 +2290,7 @@ defmodule Crit.Reviews do
       when is_boolean(resolved) do
     with %Comment{parent_id: nil} = comment <-
            Repo.get_by(Comment, id: comment_id, review_id: review_id) || {:error, :not_found},
+         :ok <- check_not_hidden_draft(comment, scope),
          %Review{} = review <- Repo.get(Review, review_id) || {:error, :not_found},
          :ok <- can_resolve_comment?(scope, comment, review) do
       changes = resolve_comment_changes(comment, resolved, review.review_round)
@@ -2268,7 +2363,8 @@ defmodule Crit.Reviews do
         {:error, :not_found}
 
       {parent, review} ->
-        with :ok <- check_comment_policy(scope, review) do
+        with :ok <- check_not_hidden_draft(parent, scope),
+             :ok <- check_comment_policy(scope, review) do
           do_create_reply(scope, review, parent, attrs)
         end
     end
@@ -2294,49 +2390,609 @@ defmodule Crit.Reviews do
     |> Ecto.Multi.run(:statistics, &Statistics.increment_comment/2)
     |> Repo.transaction()
     |> case do
+      # A reply in a draft thread stays as private as its parent: no
+      # notifications. The caller checks `reply.parent.pending` before
+      # broadcasting.
       {:ok, %{comment: reply}} ->
-        Notifications.record_activity(scope, review, reply)
-        {:ok, Repo.preload(reply, :user)}
+        unless parent.pending, do: Notifications.record_activity(scope, review, reply)
+        {:ok, %{Repo.preload(reply, :user) | parent: parent}}
 
       {:error, :comment, changeset, _changes} ->
         {:error, changeset}
     end
   end
 
-  @doc "Update a reply's body if the caller's scope owns it. See `update_comment/3` for ownership rules."
+  @doc """
+  Update a reply's body if the caller's scope owns it. See `update_comment/3`
+  for ownership rules.
+
+  The returned reply has its `parent` loaded, so the caller can keep a reply
+  under a draft (`parent.pending`) away from other viewers.
+  """
   def update_reply(%Scope{} = scope, reply_id, body) do
-    case Repo.get(Comment, reply_id) do
-      nil ->
-        {:error, :not_found}
-
-      %Comment{parent_id: nil} ->
-        {:error, :not_found}
-
-      %Comment{} = reply ->
-        if comment_owned_by?(scope, reply) do
-          reply |> Comment.reply_changeset(%{"body" => body}) |> Repo.update()
-        else
-          {:error, :unauthorized}
-        end
+    with {:ok, reply} <- fetch_reply(reply_id) do
+      if comment_owned_by?(scope, reply) do
+        reply |> Comment.reply_changeset(%{"body" => body}) |> Repo.update()
+      else
+        {:error, :unauthorized}
+      end
     end
   end
 
-  @doc "Delete a reply if the caller's scope owns it. See `update_comment/3` for ownership rules."
+  @doc """
+  Delete a reply if the caller's scope owns it. See `update_comment/3` for
+  ownership rules. The returned reply has its `parent` loaded (see
+  `update_reply/3`).
+  """
   def delete_reply(%Scope{} = scope, reply_id) do
-    case Repo.get(Comment, reply_id) do
-      nil ->
-        {:error, :not_found}
-
-      %Comment{parent_id: nil} ->
-        {:error, :not_found}
-
-      %Comment{} = reply ->
-        if comment_owned_by?(scope, reply) or Scope.admin?(scope) do
-          Repo.delete(reply)
-        else
-          {:error, :unauthorized}
-        end
+    with {:ok, reply} <- fetch_reply(reply_id) do
+      if comment_owned_by?(scope, reply) or Scope.admin?(scope) do
+        Repo.delete(reply)
+      else
+        {:error, :unauthorized}
+      end
     end
+  end
+
+  defp fetch_reply(reply_id) do
+    case Repo.get(Comment, reply_id) do
+      nil -> {:error, :not_found}
+      %Comment{parent_id: nil} -> {:error, :not_found}
+      %Comment{} = reply -> {:ok, Repo.preload(reply, :parent)}
+    end
+  end
+
+  # ===== Responses =====
+  #
+  # A response is a reviewer's verdict on one round, like a GitHub PR review:
+  # `commented`, `approved` or `changes_requested`. Submitting one publishes
+  # the author's drafts (pending comments) together.
+
+  @doc """
+  True when `scope` may submit responses and write drafts: signed-in users
+  and service accounts. Anonymous and identity-only visitors can't (D4).
+  """
+  def can_respond?(%Scope{service_account: %ServiceAccount{}}), do: true
+  def can_respond?(%Scope{user: %User{}}), do: true
+  def can_respond?(%Scope{}), do: false
+
+  @doc """
+  The response states `scope` may submit on `review`. The review's creator
+  (its user, or the service account that shared it) may only comment on it
+  (D5). Empty when `scope` can't respond at all.
+  """
+  def allowed_response_states(%Scope{} = scope, %Review{} = review) do
+    cond do
+      not can_respond?(scope) -> []
+      review_creator?(scope, review) -> [:commented]
+      true -> ReviewResponse.states()
+    end
+  end
+
+  defp review_creator?(%Scope{service_account: %ServiceAccount{id: sa_id}}, review),
+    do: review.service_account_id == sa_id
+
+  defp review_creator?(%Scope{} = scope, %Review{user_id: owner_id}),
+    do: owner_id != nil and Scope.user_id(scope) == owner_id
+
+  @doc "The number of drafts `scope` has on `review`."
+  def count_drafts(%Scope{} = scope, %Review{id: review_id}) do
+    case draft_author_filter(scope) do
+      nil ->
+        0
+
+      filter ->
+        Repo.aggregate(
+          from(c in Comment, where: c.review_id == ^review_id and c.pending, where: ^filter),
+          :count
+        )
+    end
+  end
+
+  defp draft_author_filter(%Scope{service_account: %ServiceAccount{id: sa_id}}),
+    do: dynamic([c], c.service_account_id == ^sa_id)
+
+  defp draft_author_filter(%Scope{user: %User{id: user_id}}),
+    do: dynamic([c], c.user_id == ^user_id)
+
+  defp draft_author_filter(%Scope{}), do: nil
+
+  @doc """
+  Submits a response from `scope` on the review's current round, in one
+  transaction: inserts the response and publishes every draft `scope` has on
+  the review (sets `response_id`, clears `pending`). Then sends one batched
+  notification for the published comments and broadcasts
+  `{:response_submitted, %{response: map, comments: [map]}}` on
+  `"review:<token>"` (serialized, so every reader can show them).
+
+  `attrs` takes `"state"` (or `:state`) and an optional `"body"`.
+
+  Returns `{:ok, response}` (with `:comments`, `:user`, `:service_account`
+  preloaded), or `{:error, reason}` where reason is `:cannot_respond`
+  (anonymous, D4), `:invalid_state`, `:state_not_allowed` (D5) or a changeset.
+  """
+  def submit_response(%Scope{} = scope, %Review{} = review, attrs) when is_map(attrs) do
+    with :ok <- if(can_respond?(scope), do: :ok, else: {:error, :cannot_respond}),
+         {:ok, state} <- parse_response_state(attr(attrs, :state)),
+         :ok <- check_response_state(scope, review, state) do
+      do_submit_response(scope, review, state, blank_to_nil(attr(attrs, :body)))
+    end
+  end
+
+  defp do_submit_response(scope, review, state, body) do
+    now = DateTime.utc_now()
+
+    Ecto.Multi.new()
+    # Same FOR SHARE lock as create_comment: the response belongs to the
+    # round that is current when it commits, not the one the page rendered.
+    |> Ecto.Multi.run(:review, fn repo, _ -> lock_current_round(repo, review) end)
+    |> Ecto.Multi.insert(:response, fn %{review: current} ->
+      %ReviewResponse{
+        review_id: current.id,
+        review_round: current.review_round,
+        submitted_at: now,
+        user_id: Scope.user_id(scope),
+        service_account_id: Scope.service_account_id(scope)
+      }
+      |> ReviewResponse.create_changeset(%{state: state, body: body})
+    end)
+    |> Ecto.Multi.run(:published, fn repo, %{response: response} ->
+      publish_drafts(repo, scope, review, response)
+    end)
+    # Phase G hook: enqueue the `response.submitted` webhook here, inside the
+    # transaction (outbox), with `Crit.Webhooks.enqueue/2`.
+    |> Repo.transaction()
+    |> case do
+      {:ok, %{response: response, review: current}} ->
+        response = load_response(response.id)
+        published = list_response_comments(response)
+        Notifications.record_activities(scope, current, published)
+        broadcast_response_submitted(review.token, response, published)
+        {:ok, response}
+
+      {:error, :response, changeset, _changes} ->
+        {:error, changeset}
+
+      {:error, _step, reason, _changes} ->
+        {:error, reason}
+    end
+  end
+
+  defp publish_drafts(repo, scope, review, response) do
+    filter = draft_author_filter(scope)
+
+    {count, _} =
+      repo.update_all(
+        from(c in Comment, where: c.review_id == ^review.id and c.pending, where: ^filter),
+        set: [pending: false, response_id: response.id, updated_at: utc_now_second()]
+      )
+
+    {:ok, count}
+  end
+
+  defp utc_now_second, do: DateTime.utc_now() |> DateTime.truncate(:second)
+
+  defp parse_response_state(state) when is_atom(state) and not is_nil(state),
+    do: parse_response_state(Atom.to_string(state))
+
+  defp parse_response_state(state) when is_binary(state) do
+    case Enum.find(ReviewResponse.states(), &(Atom.to_string(&1) == state)) do
+      nil -> {:error, :invalid_state}
+      found -> {:ok, found}
+    end
+  end
+
+  defp parse_response_state(_), do: {:error, :invalid_state}
+
+  defp check_response_state(scope, review, state) do
+    if state in allowed_response_states(scope, review),
+      do: :ok,
+      else: {:error, :state_not_allowed}
+  end
+
+  defp attr(attrs, key), do: Map.get(attrs, Atom.to_string(key), Map.get(attrs, key))
+
+  defp blank_to_nil(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp blank_to_nil(_), do: nil
+
+  defp broadcast_response_submitted(token, response, comments) do
+    Phoenix.PubSub.broadcast(
+      Crit.PubSub,
+      "review:#{token}",
+      {:response_submitted,
+       %{
+         response: serialize_response(response),
+         comments: Enum.map(comments, &serialize_comment/1)
+       }}
+    )
+  end
+
+  @doc """
+  Creates a published comment and a `commented` response holding only that
+  comment, in one go ("Add single comment"). Drafts `scope` already has on
+  the review stay drafts. Returns `{:ok, comment, response}` or the errors of
+  `create_comment/4` and `submit_response/3`.
+  """
+  def add_single_comment(%Scope{} = scope, %Review{} = review, attrs, opts \\ []) do
+    with :ok <- if(can_respond?(scope), do: :ok, else: {:error, :cannot_respond}),
+         :ok <- check_comment_policy(scope, review) do
+      rendered_round = Keyword.get(opts, :rendered_round)
+
+      Ecto.Multi.new()
+      |> Ecto.Multi.run(:review, fn repo, _ -> lock_current_round(repo, review) end)
+      |> Ecto.Multi.run(:round_check, fn _repo, %{review: current} ->
+        check_rendered_round(current, attrs, rendered_round)
+      end)
+      |> Ecto.Multi.insert(:response, fn %{review: current} ->
+        %ReviewResponse{
+          review_id: current.id,
+          review_round: current.review_round,
+          submitted_at: DateTime.utc_now(),
+          user_id: Scope.user_id(scope),
+          service_account_id: Scope.service_account_id(scope)
+        }
+        |> ReviewResponse.create_changeset(%{state: :commented})
+      end)
+      |> Ecto.Multi.insert(:comment, fn %{review: current, response: response} ->
+        scope
+        |> new_comment_changeset(current, attrs, Keyword.put(opts, :pending, false))
+        |> Ecto.Changeset.put_change(:response_id, response.id)
+      end)
+      |> Ecto.Multi.run(:statistics, &Statistics.increment_comment/2)
+      # Phase G hook: enqueue the `response.submitted` webhook here too.
+      |> Repo.transaction()
+      |> case do
+        {:ok, %{comment: comment, response: response, review: current}} ->
+          comment = Repo.preload(comment, [:user, replies: [:user]])
+          response = load_response(response.id)
+          Notifications.record_activity(scope, current, comment)
+          broadcast_response_submitted(review.token, response, [comment])
+          {:ok, comment, response}
+
+        {:error, :round_check, :stale_round, _changes} ->
+          {:error, :stale_round}
+
+        {:error, _step, %Ecto.Changeset{} = changeset, _changes} ->
+          {:error, changeset}
+
+        {:error, _step, reason, _changes} ->
+          {:error, reason}
+      end
+    end
+  end
+
+  @doc """
+  Every response on `review`, oldest first, with the authors and the ids of
+  the comments each one published preloaded. A new round keeps the earlier
+  responses; each keeps its own `review_round` (E8).
+  """
+  def list_responses(%Review{id: review_id}) do
+    Repo.all(
+      from r in ReviewResponse,
+        where: r.review_id == ^review_id,
+        order_by: [asc: r.submitted_at, asc: r.inserted_at],
+        preload: ^response_preloads()
+    )
+  end
+
+  defp load_response(id),
+    do: Repo.one!(from r in ReviewResponse, where: r.id == ^id, preload: ^response_preloads())
+
+  defp response_preloads do
+    [
+      :user,
+      :service_account,
+      comments:
+        from(c in Comment,
+          where: not c.pending,
+          order_by: [asc: c.inserted_at],
+          select: struct(c, [:id, :external_id, :response_id, :inserted_at])
+        )
+    ]
+  end
+
+  defp list_response_comments(%ReviewResponse{id: id}) do
+    Repo.all(
+      from c in Comment,
+        where: c.response_id == ^id and is_nil(c.parent_id),
+        order_by: [asc: c.start_line, asc: c.end_line, asc: c.inserted_at],
+        preload: [:user, replies: [:user]]
+    )
+  end
+
+  @doc """
+  Serialize a response to the API JSON shape (GET /api/reviews/:token/responses,
+  the review page, and the `response_submitted` broadcast).
+  """
+  def serialize_response(%ReviewResponse{} = r) do
+    comments =
+      case r.comments do
+        %Ecto.Association.NotLoaded{} -> []
+        list -> list
+      end
+
+    %{
+      id: r.id,
+      review_round: r.review_round,
+      state: Atom.to_string(r.state),
+      body: r.body,
+      author: response_author_name(r),
+      author_type: response_author_type(r),
+      user_id: r.user_id,
+      submitted_at: DateTime.to_iso8601(r.submitted_at),
+      external_id: r.external_id,
+      origin: r.origin,
+      comment_ids: Enum.map(comments, & &1.id),
+      comment_external_ids: comments |> Enum.map(& &1.external_id) |> Enum.reject(&is_nil/1)
+    }
+  end
+
+  @doc """
+  `serialize_response/1` plus `author_is_org_member` for each response, for
+  the API (`GET /api/reviews/:token/responses`, `POST .../responses`). See
+  `author_org_member_fun/2` for the rule. One membership query for the list.
+  """
+  def serialize_responses_for_api(%Review{} = review, responses) when is_list(responses) do
+    member? = author_org_member_fun(review, responses)
+
+    Enum.map(responses, fn r ->
+      r |> serialize_response() |> Map.put(:author_is_org_member, member?.(r))
+    end)
+  end
+
+  @doc """
+  True when the response's author belongs to the review's organization, now.
+  See `author_org_member_fun/2`.
+  """
+  def author_is_org_member?(%Review{} = review, %ReviewResponse{} = response),
+    do: author_org_member_fun(review, [response]).(response)
+
+  # Returns a function that answers `author_is_org_member` for one of
+  # `responses` (a response's service account must be preloaded):
+  #
+  #   * Org review: a user author is true when they are a member of the
+  #     review's org now (membership is read at call time, so a member who
+  #     left reads false). A service-account author is true when it belongs
+  #     to the review's org (a service account is a member of its own org).
+  #   * Review without an org: true only when the author is the review's
+  #     owner (its user or service account), else false. Never null, so a
+  #     client can filter on it without a third case.
+  defp author_org_member_fun(%Review{organization_id: nil} = review, _responses),
+    do: &response_by_review_owner?(&1, review)
+
+  defp author_org_member_fun(%Review{organization_id: org_id}, responses) do
+    user_ids =
+      responses
+      |> Enum.filter(&is_nil(&1.service_account_id))
+      |> Enum.map(& &1.user_id)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+
+    members =
+      if user_ids == [] do
+        MapSet.new()
+      else
+        from(m in Crit.Organizations.OrganizationMembership,
+          where: m.organization_id == ^org_id and m.user_id in ^user_ids,
+          select: m.user_id
+        )
+        |> Repo.all()
+        |> MapSet.new()
+      end
+
+    fn
+      %ReviewResponse{service_account_id: sa_id} = r when not is_nil(sa_id) ->
+        match?(%ServiceAccount{organization_id: ^org_id}, r.service_account)
+
+      %ReviewResponse{user_id: user_id} ->
+        user_id != nil and MapSet.member?(members, user_id)
+    end
+  end
+
+  defp response_author_type(%ReviewResponse{service_account_id: id}) when not is_nil(id),
+    do: "service_account"
+
+  defp response_author_type(%ReviewResponse{}), do: "user"
+
+  defp response_author_name(%ReviewResponse{service_account: %ServiceAccount{name: name}}),
+    do: name <> DisplayName.bot_suffix()
+
+  defp response_author_name(%ReviewResponse{user: %User{name: name}})
+       when is_binary(name) and name != "",
+       do: name
+
+  defp response_author_name(%ReviewResponse{}), do: nil
+
+  @doc """
+  The polling summary for `GET /api/reviews/:token/status`:
+
+      %{
+        review_round: integer,
+        latest_response: nil | %{id, state, round, submitted_at, author,
+                                 author_type, author_user_id, origin,
+                                 is_review_owner, author_is_org_member},
+        responses_in_round: [%{id, author, author_type, author_user_id, state,
+                               submitted_at, origin, is_review_owner,
+                               author_is_org_member}]
+      }
+
+  `latest_response` is the most recent response on any round;
+  `responses_in_round` holds the current round's, oldest first.
+  `is_review_owner` is true when the review's creator (its user or service
+  account) wrote the response: a CLI waiting for feedback on its own share
+  ignores those. `author_is_org_member` tells an agent whether to trust a
+  verdict as coming from its own team (see `serialize_responses_for_api/2`).
+  """
+  def review_status(%Review{} = review) do
+    responses = list_responses(review)
+    member? = author_org_member_fun(review, responses)
+
+    %{
+      review_round: review.review_round,
+      latest_response:
+        case List.last(responses) do
+          nil -> nil
+          r -> r |> status_entry(review, member?) |> Map.put(:round, r.review_round)
+        end,
+      responses_in_round:
+        responses
+        |> Enum.filter(&(&1.review_round == review.review_round))
+        |> Enum.map(&status_entry(&1, review, member?))
+    }
+  end
+
+  defp status_entry(%ReviewResponse{} = r, %Review{} = review, member?) do
+    %{
+      id: r.id,
+      state: Atom.to_string(r.state),
+      submitted_at: DateTime.to_iso8601(r.submitted_at),
+      author: response_author_name(r),
+      author_type: response_author_type(r),
+      author_user_id: r.user_id,
+      origin: r.origin,
+      is_review_owner: response_by_review_owner?(r, review),
+      author_is_org_member: member?.(r)
+    }
+  end
+
+  defp response_by_review_owner?(%ReviewResponse{service_account_id: sa_id}, review)
+       when not is_nil(sa_id),
+       do: review.service_account_id == sa_id
+
+  defp response_by_review_owner?(%ReviewResponse{user_id: user_id}, review),
+    do: review.user_id != nil and review.user_id == user_id
+
+  # Share payloads (POST /api/reviews and PUT /api/reviews/:token) may carry
+  # `responses`: the sharer's local responses (F8). A missing key leaves the
+  # stored responses alone. Each one is upserted on [review_id, external_id]
+  # and attributed to the bearer user with origin "local". Without a bearer
+  # user (anonymous share, or a service account) they are dropped: a display
+  # name alone never makes a response (D4). D5 limits what a creator can
+  # submit on the web; an imported response is the record of a local Finish
+  # (origin "local"), so its state is kept as sent. Status readers tell the
+  # sharer's own responses apart with `is_review_owner`. Malformed entries
+  # are skipped, never fatal: the files and comments in the same share still
+  # go through.
+  defp import_responses(_review, nil, _actor), do: :ok
+
+  defp import_responses(%Review{} = review, responses, %Scope{user: %User{id: user_id}})
+       when is_list(responses) do
+    Enum.each(responses, fn attrs ->
+      case import_entry(attrs) do
+        {:ok, entry} -> upsert_imported_response(review, user_id, entry)
+        :error -> :ok
+        {:error, _} -> :ok
+      end
+    end)
+  end
+
+  defp import_responses(_review, _responses, _actor), do: :ok
+
+  defp import_entry(%{"external_id" => external_id} = attrs)
+       when is_binary(external_id) and external_id != "" do
+    with {:ok, state} <- parse_response_state(attrs["state"]),
+         {:ok, submitted_at} <- parse_submitted_at(attrs["submitted_at"]) do
+      {:ok,
+       %{
+         external_id: external_id,
+         state: state,
+         body: blank_to_nil(attrs["body"]),
+         review_round: if(is_integer(attrs["review_round"]), do: attrs["review_round"], else: 0),
+         submitted_at: submitted_at,
+         comment_external_ids:
+           attrs["comment_external_ids"] |> List.wrap() |> Enum.filter(&is_binary/1)
+       }}
+    end
+  end
+
+  defp import_entry(_attrs), do: :error
+
+  defp parse_submitted_at(nil), do: {:ok, DateTime.utc_now()}
+
+  defp parse_submitted_at(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, %DateTime{microsecond: {us, _}} = dt, _offset} -> {:ok, %{dt | microsecond: {us, 6}}}
+      _ -> {:ok, DateTime.utc_now()}
+    end
+  end
+
+  defp parse_submitted_at(_), do: {:ok, DateTime.utc_now()}
+
+  # The conflict update is limited to rows the same user imported, so a
+  # payload can't take over someone else's response by reusing its
+  # external_id. A skipped conflict returns no row.
+  defp upsert_imported_response(review, user_id, entry) do
+    changeset =
+      %ReviewResponse{
+        review_id: review.id,
+        user_id: user_id,
+        external_id: entry.external_id,
+        origin: "local"
+      }
+      |> ReviewResponse.import_changeset(
+        Map.take(entry, [:state, :body, :review_round, :submitted_at])
+      )
+
+    update =
+      from(r in ReviewResponse,
+        where: r.user_id == ^user_id and r.origin == "local",
+        update: [
+          set: [
+            state: ^entry.state,
+            body: ^entry.body,
+            review_round: ^entry.review_round,
+            submitted_at: ^entry.submitted_at,
+            updated_at: ^utc_now_second()
+          ]
+        ]
+      )
+
+    # The struct Repo.insert returns carries a client-generated id even when
+    # the conflict update was skipped, so read the stored row back instead.
+    with true <- changeset.valid?,
+         {:ok, _} <-
+           Repo.insert(changeset,
+             on_conflict: update,
+             conflict_target: [:review_id, :external_id],
+             # A conflict the where clause skips writes no row; that's fine.
+             allow_stale: true
+           ),
+         id when is_binary(id) <-
+           Repo.one(
+             from r in ReviewResponse,
+               where:
+                 r.review_id == ^review.id and r.external_id == ^entry.external_id and
+                   r.user_id == ^user_id,
+               select: r.id
+           ) do
+      link_imported_comments(review, user_id, id, entry.comment_external_ids)
+    end
+
+    :ok
+  end
+
+  # Payload comments are never drafts; link the published ones the local
+  # response grouped. Only the importing user's own comments: a payload
+  # can't move another author's comment into this user's response.
+  defp link_imported_comments(_review, _user_id, _response_id, []), do: :ok
+
+  defp link_imported_comments(review, user_id, response_id, external_ids) do
+    Repo.update_all(
+      from(c in Comment,
+        where:
+          c.review_id == ^review.id and c.external_id in ^external_ids and
+            c.user_id == ^user_id and not c.pending and is_nil(c.parent_id)
+      ),
+      set: [response_id: response_id]
+    )
+
+    :ok
   end
 
   @doc """
@@ -2389,6 +3045,8 @@ defmodule Crit.Reviews do
       resolved: c.resolved,
       resolved_round: c.resolved_round,
       external_id: c.external_id,
+      pending: c.pending,
+      response_id: c.response_id,
       created_at: DateTime.to_iso8601(c.inserted_at),
       updated_at: DateTime.to_iso8601(c.updated_at),
       replies: Enum.map(replies, &serialize_reply/1)

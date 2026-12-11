@@ -17,10 +17,16 @@ defmodule CritWeb.ApiController do
     document: ["reviews:read"],
     comments_list: ["comments:read"],
     export_review: ["reviews:read", "comments:read"],
-    export_comments: ["comments:read"]
+    export_comments: ["comments:read"],
+    responses_list: ["comments:read"],
+    create_response: ["comments:write"],
+    status: ["reviews:read"]
 
   # 30 write requests per minute per IP, or per service account
-  plug :rate_limit_write when action in [:create, :update]
+  plug :rate_limit_write when action in [:create, :update, :create_response]
+
+  # Agents poll /status: 60 per minute per review, per IP or service account
+  plug :rate_limit_status when action == :status
 
   def create(conn, %{"files" => files} = params) when is_list(files) and files != [] do
     review_round = params["review_round"]
@@ -48,7 +54,8 @@ defmodule CritWeb.ApiController do
                org: org_slug,
                visibility: visibility,
                comment_policy: comment_policy,
-               review_type: review_type
+               review_type: review_type,
+               responses: params["responses"]
              ) do
           {:ok, review} ->
             url = CritWeb.Endpoint.url() <> ~p"/r/#{review.token}"
@@ -121,7 +128,8 @@ defmodule CritWeb.ApiController do
                org: org_slug,
                visibility: visibility,
                comment_policy: comment_policy,
-               review_type: review_type
+               review_type: review_type,
+               responses: params["responses"]
              ) do
           {:ok, review} ->
             url = CritWeb.Endpoint.url() <> ~p"/r/#{review.token}"
@@ -191,8 +199,10 @@ defmodule CritWeb.ApiController do
   end
 
   def comments_list(conn, %{"token" => token}) do
-    with %{} = review <- Reviews.get_by_token(token),
-         :ok <- Reviews.check_org_access(review, api_scope(conn)) do
+    scope = api_scope(conn)
+
+    with %{} = review <- Reviews.get_by_token(token, scope),
+         :ok <- Reviews.check_org_access(review, scope) do
       json(conn, Enum.map(visible_comments(review), &Reviews.serialize_comment/1))
     else
       _ -> not_found(conn)
@@ -200,8 +210,10 @@ defmodule CritWeb.ApiController do
   end
 
   def export_review(conn, %{"token" => token}) do
-    with %{} = review <- Reviews.get_by_token(token),
-         :ok <- Reviews.check_org_access(review, api_scope(conn)) do
+    scope = api_scope(conn)
+
+    with %{} = review <- Reviews.get_by_token(token, scope),
+         :ok <- Reviews.check_org_access(review, scope) do
       comments = visible_comments(review)
       files = Enum.map(review.files, fn f -> %{path: f.file_path, content: f.content} end)
 
@@ -220,8 +232,10 @@ defmodule CritWeb.ApiController do
   end
 
   def export_comments(conn, %{"token" => token}) do
-    with %{} = review <- Reviews.get_by_token(token),
-         :ok <- Reviews.check_org_access(review, api_scope(conn)) do
+    scope = api_scope(conn)
+
+    with %{} = review <- Reviews.get_by_token(token, scope),
+         :ok <- Reviews.check_org_access(review, scope) do
       comments = visible_comments(review)
       files = Enum.map(review.files, fn f -> %{path: f.file_path} end)
       base_url = CritWeb.Endpoint.url()
@@ -258,12 +272,101 @@ defmodule CritWeb.ApiController do
     end
   end
 
+  @doc """
+  `GET /api/reviews/:token/responses`: every response on the review, oldest
+  first, as a bare JSON array (see `Crit.Reviews.serialize_responses_for_api/2`).
+  Same access as `GET /comments`.
+  """
+  def responses_list(conn, %{"token" => token}) do
+    with %{} = review <- Reviews.get_by_token(token),
+         :ok <- Reviews.check_org_access(review, api_scope(conn)) do
+      json(conn, Reviews.serialize_responses_for_api(review, Reviews.list_responses(review)))
+    else
+      _ -> not_found(conn)
+    end
+  end
+
+  @doc """
+  `POST /api/reviews/:token/responses` with `{state, body}`: submits a
+  response from the bearer (a user or a service account) and publishes the
+  caller's drafts on the review. 201 with the response.
+  """
+  def create_response(conn, %{"token" => token} = params) do
+    scope = api_scope(conn)
+
+    with %{} = review <- Reviews.get_by_token(token),
+         :ok <- Reviews.check_org_access(review, scope) do
+      case Reviews.submit_response(scope, review, Map.take(params, ["state", "body"])) do
+        {:ok, response} ->
+          [json] = Reviews.serialize_responses_for_api(review, [response])
+          conn |> put_status(201) |> json(json)
+
+        {:error, :cannot_respond} ->
+          conn
+          |> put_status(401)
+          |> json(%{error: "Sign in (crit auth login) to submit a response"})
+
+        {:error, :state_not_allowed} ->
+          conn
+          |> put_status(403)
+          |> json(%{error: "The review's creator can only submit a commented response"})
+
+        {:error, :invalid_state} ->
+          conn
+          |> put_status(422)
+          |> json(%{error: "state must be commented, approved or changes_requested"})
+
+        {:error, %Ecto.Changeset{} = changeset} ->
+          errors = Ecto.Changeset.traverse_errors(changeset, fn {msg, _opts} -> msg end)
+          conn |> put_status(422) |> json(%{error: "Validation failed", details: errors})
+      end
+    else
+      _ -> not_found(conn)
+    end
+  end
+
+  @doc """
+  `GET /api/reviews/:token/status`: what an agent polls to learn whether
+  someone responded (see `Crit.Reviews.review_status/1` for the shape). Sends
+  an ETag and answers a matching `If-None-Match` with 304. Never cached.
+  """
+  def status(conn, %{"token" => token}) do
+    with %{} = review <- Reviews.get_by_token(token),
+         :ok <- Reviews.check_org_access(review, api_scope(conn)) do
+      body = review |> Reviews.review_status() |> Jason.encode!()
+      etag = ~s("#{:crypto.hash(:sha256, body) |> Base.url_encode64(padding: false)}")
+
+      conn =
+        conn
+        |> put_resp_header("cache-control", "no-store")
+        |> put_resp_header("etag", etag)
+
+      if etag_matches?(get_req_header(conn, "if-none-match"), etag) do
+        send_resp(conn, 304, "")
+      else
+        conn |> put_resp_content_type("application/json") |> send_resp(200, body)
+      end
+    else
+      _ -> not_found(conn)
+    end
+  end
+
+  defp etag_matches?(headers, etag) do
+    headers
+    |> Enum.flat_map(&String.split(&1, ","))
+    |> Enum.map(&(&1 |> String.trim() |> String.trim_leading("W/")))
+    |> Enum.any?(&(&1 == etag or &1 == "*"))
+  end
+
   def update(conn, %{"token" => token} = params) do
     # `comments` is taken only when present. A missing key is not "delete
     # every comment". `review_round` is accepted and ignored; the server
     # owns the round counter.
     delete_token = params["delete_token"]
-    payload = Map.take(params, ["files", "comments", "review_round", "cli_args", "repo_name"])
+
+    payload =
+      Map.take(params, ["files", "comments", "responses", "review_round", "cli_args", "repo_name"])
+
     scope = api_scope(conn)
 
     with {:ok, existing_review} <- get_upsert_review(token, delete_token),
@@ -602,6 +705,32 @@ defmodule CritWeb.ApiController do
         end
 
       case Crit.RateLimit.hit(key, :timer.minutes(1), 30) do
+        {:allow, _} ->
+          conn
+
+        {:deny, retry_after} ->
+          conn
+          |> put_resp_header("retry-after", Integer.to_string(div(retry_after, 1000)))
+          |> put_status(429)
+          |> json(%{error: "Too many requests"})
+          |> halt()
+      end
+    end
+  end
+
+  defp rate_limit_status(conn, _opts) do
+    if System.get_env("E2E") == "true" do
+      conn
+    else
+      caller =
+        case Scope.service_account_id(api_scope(conn)) do
+          nil -> conn.remote_ip |> :inet.ntoa() |> to_string()
+          sa_id -> "sa:" <> sa_id
+        end
+
+      key = "status:#{conn.path_params["token"]}:#{caller}"
+
+      case Crit.RateLimit.hit(key, :timer.minutes(1), 60) do
         {:allow, _} ->
           conn
 

@@ -471,16 +471,13 @@ defmodule CritWeb.ReviewLiveTest do
   end
 
   describe "PubSub handle_info forwarding" do
-    test "comments_full_sync pushes comments_full_sync event", %{conn: conn, review: review} do
+    test "comments_changed reloads this reader's comments as comments_full_sync", %{
+      conn: conn,
+      review: review
+    } do
       {:ok, view, _html} = live(conn, ~p"/r/#{review.token}")
 
-      comments = Reviews.list_comments(review) |> Enum.map(&Reviews.serialize_comment/1)
-
-      Phoenix.PubSub.broadcast(
-        Crit.PubSub,
-        "review:#{review.token}",
-        {:comments_full_sync, comments}
-      )
+      Phoenix.PubSub.broadcast(Crit.PubSub, "review:#{review.token}", :comments_changed)
 
       assert_push_event view, "comments_full_sync", %{comments: _comments}
     end
@@ -680,6 +677,8 @@ defmodule CritWeb.ReviewLiveTest do
           :resolved,
           :resolved_round,
           :external_id,
+          :pending,
+          :response_id,
           :anchor,
           :drifted,
           :created_at,
@@ -1030,7 +1029,7 @@ defmodule CritWeb.ReviewLiveTest do
       refute_receive {:comment_deleted, _}, 100
     end
 
-    test "noop_refresh broadcasts comments_full_sync with all comments", %{
+    test "noop_refresh makes every page reload its comments", %{
       conn: conn,
       review: review
     } do
@@ -1051,9 +1050,9 @@ defmodule CritWeb.ReviewLiveTest do
       |> element("#document-renderer")
       |> render_hook("noop_refresh", %{})
 
-      assert_receive {:comments_full_sync, comments}, 500
-      assert length(comments) == 1
-      assert hd(comments).body == "Sync test"
+      assert_receive :comments_changed, 500
+      assert_push_event view, "comments_full_sync", %{comments: [comment]}
+      assert comment.body == "Sync test"
     end
   end
 
@@ -1550,32 +1549,19 @@ defmodule CritWeb.ReviewLiveTest do
       own_identity = :sys.get_state(view.pid).socket.assigns.current_scope.identity
       foreign_identity = Ecto.UUID.generate()
 
-      comments = [
-        %{
-          id: Ecto.UUID.generate(),
-          body: "imported comment",
-          author_identity: "imported",
-          replies: []
-        },
-        %{
-          id: Ecto.UUID.generate(),
-          body: "own comment",
-          author_identity: own_identity,
-          replies: []
-        },
-        %{
-          id: Ecto.UUID.generate(),
-          body: "foreign comment",
-          author_identity: foreign_identity,
-          replies: []
-        }
-      ]
+      for {identity, body} <- [
+            {"imported", "imported comment"},
+            {own_identity, "own comment"},
+            {foreign_identity, "foreign comment"}
+          ] do
+        {:ok, _} =
+          Reviews.create_comment(anon_scope(identity), review, %{
+            "body" => body,
+            "scope" => "review"
+          })
+      end
 
-      Phoenix.PubSub.broadcast(
-        Crit.PubSub,
-        "review:#{review.token}",
-        {:comments_full_sync, comments}
-      )
+      Phoenix.PubSub.broadcast(Crit.PubSub, "review:#{review.token}", :comments_changed)
 
       assert_push_event view, "comments_full_sync", %{comments: filtered}
       assert length(filtered) == 2
@@ -1593,31 +1579,21 @@ defmodule CritWeb.ReviewLiveTest do
 
       own_identity = :sys.get_state(view.pid).socket.assigns.current_scope.identity
 
-      comments = [
-        %{
-          id: Ecto.UUID.generate(),
-          body: "parent",
-          author_identity: "imported",
-          replies: [
-            %{
-              id: Ecto.UUID.generate(),
-              body: "own reply",
-              author_identity: own_identity
-            },
-            %{
-              id: Ecto.UUID.generate(),
-              body: "foreign reply",
-              author_identity: Ecto.UUID.generate()
-            }
-          ]
-        }
-      ]
+      {:ok, parent} =
+        Reviews.create_comment(anon_scope("imported"), review, %{
+          "body" => "parent",
+          "scope" => "review"
+        })
 
-      Phoenix.PubSub.broadcast(
-        Crit.PubSub,
-        "review:#{review.token}",
-        {:comments_full_sync, comments}
-      )
+      for {identity, body} <- [
+            {own_identity, "own reply"},
+            {Ecto.UUID.generate(), "foreign reply"}
+          ] do
+        {:ok, _} =
+          Reviews.create_reply(anon_scope(identity), parent.id, %{"body" => body}, review.id)
+      end
+
+      Phoenix.PubSub.broadcast(Crit.PubSub, "review:#{review.token}", :comments_changed)
 
       assert_push_event view, "comments_full_sync", %{comments: filtered}
       assert length(filtered) == 1

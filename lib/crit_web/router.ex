@@ -305,6 +305,12 @@ defmodule CritWeb.Router do
     get "/reviews/:token/document", ApiController, :document
     get "/reviews/:token/comments", ApiController, :comments_list
 
+    options "/reviews/:token/responses", ApiController, :options
+    get "/reviews/:token/responses", ApiController, :responses_list
+    post "/reviews/:token/responses", ApiController, :create_response
+    options "/reviews/:token/status", ApiController, :options
+    get "/reviews/:token/status", ApiController, :status
+
     get "/export/:token/review", ApiController, :export_review
     get "/export/:token/comments", ApiController, :export_comments
   end

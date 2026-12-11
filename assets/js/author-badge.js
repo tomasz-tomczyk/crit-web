@@ -39,11 +39,12 @@ export function buildBotLabel() {
 
 // Wraps the author element in the bot unit for a service account. Returns the
 // element to insert: the unit for a bot, `nameEl` itself for anyone else.
-export function withBotLabel(nameEl, c) {
+// `login` defaults to the comment's author name; a response passes its own.
+export function withBotLabel(nameEl, c, login = c && c.author_display_name) {
   if (!isBotAuthor(c)) return nameEl
   const unit = document.createElement('span')
   unit.className = 'crit-author crit-author--bot'
-  unit.title = c.author_display_name + ' · service account'
+  unit.title = login + ' \u00b7 service account'
   unit.appendChild(nameEl)
   unit.appendChild(buildBotLabel())
   return unit

@@ -31,7 +31,7 @@ crit-web/
 │   │   ├── user.ex / user_api_token.ex     # Authenticated user + CLI bearer tokens
 │   │   ├── service_accounts.ex             # Org-owned agent accounts + `crit_sa_` tokens (create, verify, revoke, expiring_soon)
 │   │   ├── service_account.ex / service_account_token.ex # Their schemas (token scopes, optional expiry, soft revoke)
-│   │   ├── review_response.ex              # A verdict on one review round (commented/approved/changes_requested)
+│   │   ├── review_response.ex              # A verdict on one review round (commented/approved/changes_requested); drafts are comments with `pending`
 │   │   ├── webhooks.ex / webhook_delivery.ex / webhooks/cleanup_worker.ex # Webhook secret encryption, URL check, delivery log + 30-day cleanup cron
 │   │   ├── device_codes.ex / device_code.ex / device_codes/cleanup_worker.ex # OAuth device flow (Oban cron cleanup)
 │   │   ├── sentry_filter.ex / sentry_http_client.ex # Sentry plumbing
@@ -82,7 +82,7 @@ crit-web/
 ## Key architecture
 
 1. **Review page rendering** — the LiveView loads review data, then `document-renderer.js` (a Phoenix hook) renders it client-side: markdown with markdown-it + mermaid, code files with crit's `@pierre/diffs` build (Shiki in a worker pool), fenced code with Shiki too. Mirrors `crit` local's rendering. The Pierre bundle and crit's renderer modules are vendored verbatim (see the Pierre section below).
-2. **API for CLI uploads** — `POST /api/reviews` accepts review files + comments + metadata from the CLI's Share button. `PUT /api/reviews/:token` upserts updates. A missing `comments` key keeps stored comments and, when file content changed, carries line comments onto the new text (anchor plus a drifted flag when that text is gone). An explicit list, including `[]`, replaces them: a payload comment (or reply) that names a stored one by `web_id` (its crit-web id, which `crit fetch` keeps; this review's comments only) or else by `external_id` updates that row in place, keeping its id, author, `response_id` and `pending`; the rest are deleted or inserted. See `lib/crit_web/CLAUDE.md` § 4b. `review_round` in the body is ignored; the server bumps it when content changes. Returns `{url, delete_token}`.
+2. **API for CLI uploads** — `POST /api/reviews` accepts review files + comments + metadata from the CLI's Share button. `PUT /api/reviews/:token` upserts updates. A missing `comments` key keeps stored comments and, when file content changed, carries line comments onto the new text (anchor plus a drifted flag when that text is gone). An explicit list, including `[]`, replaces the published comments: a payload comment (or reply) that names a stored one by `web_id` (its crit-web id, which `crit fetch` keeps; this review's comments only) or else by `external_id` updates that row in place, keeping its id, author and `response_id`; the rest are deleted or inserted. Drafts are never in a payload and are kept. See `lib/crit_web/CLAUDE.md` § 4c. `review_round` in the body is ignored; the server bumps it when content changes. An optional `responses` list (the sharer's local responses) is upserted by `external_id` for the bearer user; a missing key keeps stored responses. Returns `{url, delete_token}`.
 3. **Delete via token** — reviews are deleted by passing the `delete_token` (not auth). The CLI stores this in the review file.
 4. **Rate limiting** — Hammer-based via `CritWeb.Plugs.RateLimit`, applied across browser + API pipelines.
 5. **Auth + identity** — Phoenix 1.8 scope pattern: `Crit.Accounts.Scope` carries either an authenticated `user` (OAuth or selfhost password) or an anonymous `identity` (session-bound visitor ID), plus a `display_name`. `CritWeb.UserAuth` plug + `on_mount` hooks set `conn.assigns.current_scope` / `socket.assigns.current_scope`. `user` and `identity` are mutually exclusive — see `lib/crit_web/CLAUDE.md` for the full scope contract.
@@ -163,6 +163,9 @@ Service-account tokens need a scope per action (in brackets); actions without on
 - `GET /reviews/:token/document` — review document content [`reviews:read`]
 - `GET /reviews/:token/comments` — review comments [`comments:read`]
 - `GET /export/:token/review` [`reviews:read` + `comments:read`], `GET /export/:token/comments` [`comments:read`] — export
+- `GET /reviews/:token/responses` — the review's responses, oldest first, as a bare JSON array [`comments:read`]
+- `POST /reviews/:token/responses` — submit a response `{state, body}` and publish the caller's drafts; signed-in users and service accounts only, the creator only `commented` [`comments:write`]
+- `GET /reviews/:token/status` — polling summary for agents (`review_round`, `latest_response`, `responses_in_round`; each response has `is_review_owner` and `author_is_org_member`, see `lib/crit_web/CLAUDE.md` § 4b), ETag + 304, `Cache-Control: no-store`, 60/min per review and IP [`reviews:read`]
 - `GET /share-policy` — instance share policy (no auth)
 
 **Device-flow API (`/api/device`, no ApiAuth):**
