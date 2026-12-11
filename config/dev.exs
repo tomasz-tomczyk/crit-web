@@ -9,7 +9,7 @@ config :crit, Crit.Repo,
   database: System.get_env("DB_NAME", "crit_dev"),
   stacktrace: true,
   show_sensitive_data_on_connection_error: true,
-  pool_size: 10
+  pool_size: 20
 
 # For development, we disable any cache and enable
 # debugging and code reloading.

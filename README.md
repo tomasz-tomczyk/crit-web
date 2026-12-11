@@ -104,7 +104,8 @@ export CRIT_SHARE_URL=https://reviews.yourdomain.com
 | `SENTRY_DSN` | No | - | Backend [Sentry](https://sentry.io) DSN. When unset, no Sentry traffic is generated. Self-hosted deployments leave this blank by default |
 | `SENTRY_FRONTEND_DSN` | No | - | Browser SDK DSN. The `@sentry/browser` chunk is only fetched when this is set, so unset means zero third-party requests |
 | `SENTRY_ENV` | No | `prod` (frontend) / `Mix.env()` (backend) | Sentry environment tag |
-| `POOL_SIZE` | No | `10` | Database connection pool size |
+| `POOL_SIZE` | No | `20` | Database connection pool size. Keep it above 16, the background job limit |
+| `WEBHOOK_ALLOW_PRIVATE_HOSTS` | No | `false` | Let service-account webhooks reach private, loopback and link-local addresses (and use `http`). Cloud metadata addresses stay blocked |
 | `SENTRY_RELEASE` | No | `mix.exs` version | Release tag for Sentry events. The hosted Fly deploy auto-sets this to the commit SHA |
 
 \* Set either `DATABASE_URL` **or** all four of `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`.
@@ -164,6 +165,72 @@ reviews.yourdomain.com, preview.yourdomain.com {
 docker compose pull
 docker compose up -d
 ```
+
+## Service-account webhooks
+
+An org admin can give a service account a webhook URL. When someone else
+submits a response on a review that account created, crit sends a signed
+`POST`. The account's own responses are not sent to it. "Send test event"
+sends a `ping`.
+
+Headers:
+
+- `X-Crit-Event`: `response.submitted` or `ping`
+- `X-Crit-Delivery`: the delivery id; retries and redeliveries keep it
+- `X-Crit-Timestamp`: Unix seconds when this attempt was signed
+- `X-Crit-Signature-256`: `sha256=` + hex HMAC-SHA256 of `<timestamp>.<body>`,
+  keyed with the whole secret (including `whsec_`)
+
+Body of `response.submitted`:
+
+```json
+{
+  "event": "response.submitted",
+  "delivery_id": "6e987bc7-06ce-4fb1-abca-881cd02222a5",
+  "occurred_at": "2026-12-10T14:54:19Z",
+  "review": {"token": "KQ2MWBY2S775yOwOxgxME", "url": "https://crit.example.com/r/KQ2MWBY2S775yOwOxgxME", "review_round": 2},
+  "response": {
+    "id": "9c5ee2b8-7dc8-4235-9b35-2a88114d0535",
+    "state": "changes_requested",
+    "author": "Ana",
+    "author_type": "user",
+    "author_is_org_member": true,
+    "comments_url": "https://crit.example.com/api/reviews/KQ2MWBY2S775yOwOxgxME/comments"
+  }
+}
+```
+
+`author_is_org_member` is true when the author is a member of the review's
+organization when the event is sent, or a service account of that
+organization. It is never null. Use it to tell your own team's verdict from
+an outsider's on a public review.
+
+`ping` has `event`, `delivery_id`, `occurred_at` and `service_account.name`.
+
+Verify the raw body bytes and refuse old timestamps:
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, headers, body: bytes) -> bool:
+    timestamp = headers["X-Crit-Timestamp"]
+    if abs(time.time() - int(timestamp)) > 300:
+        return False
+    mac = hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256)
+    return hmac.compare_digest("sha256=" + mac.hexdigest(), headers["X-Crit-Signature-256"])
+```
+
+Answer 2xx within 10 seconds. Redirects are not followed. 408, 429, 5xx and
+network errors are retried (8 attempts over about a day); other 4xx stop the
+delivery. Deliveries can repeat and arrive out of order: dedupe by
+`X-Crit-Delivery`, order by `review.review_round` and `occurred_at`, or poll
+`GET /api/reviews/:token/status`. After 3 days of failures with no success the
+webhook is turned off until its URL is saved again.
+
+The URL must be `https` (`http` is also allowed self-hosted) and resolve only
+to public addresses; crit checks on save and before each delivery and connects
+to the address it checked. `WEBHOOK_ALLOW_PRIVATE_HOSTS=true` allows private,
+loopback and link-local targets (cloud metadata addresses stay blocked).
 
 ## Development
 

@@ -32,7 +32,8 @@ crit-web/
 │   │   ├── service_accounts.ex             # Org-owned agent accounts + `crit_sa_` tokens (create, verify, revoke, expiring_soon)
 │   │   ├── service_account.ex / service_account_token.ex # Their schemas (token scopes, optional expiry, soft revoke)
 │   │   ├── review_response.ex              # A verdict on one review round (commented/approved/changes_requested); drafts are comments with `pending`
-│   │   ├── webhooks.ex / webhook_delivery.ex / webhooks/cleanup_worker.ex # Webhook secret encryption, URL check, delivery log + 30-day cleanup cron
+│   │   ├── webhooks.ex / webhook_delivery.ex # Webhook secrets, enqueue/2 (outbox), signing, test event, redeliver, auto-disable, delivery log
+│   │   ├── webhooks/ # url_guard.ex (SSRF guard), resolver.ex (+ inet/stub), deliver_worker.ex (Oban `webhooks` queue), cleanup_worker.ex (30-day cron)
 │   │   ├── device_codes.ex / device_code.ex / device_codes/cleanup_worker.ex # OAuth device flow (Oban cron cleanup)
 │   │   ├── sentry_filter.ex / sentry_http_client.ex # Sentry plumbing
 │   ├── crit_web/
@@ -88,6 +89,7 @@ crit-web/
 5. **Auth + identity** — Phoenix 1.8 scope pattern: `Crit.Accounts.Scope` carries either an authenticated `user` (OAuth or selfhost password) or an anonymous `identity` (session-bound visitor ID), plus a `display_name`. `CritWeb.UserAuth` plug + `on_mount` hooks set `conn.assigns.current_scope` / `socket.assigns.current_scope`. `user` and `identity` are mutually exclusive — see `lib/crit_web/CLAUDE.md` for the full scope contract.
 6. **CLI auth** — OAuth device flow (`/api/device/*`, `/auth/cli/*`) issues bearer tokens (`UserApiToken`) used by the CLI. `Plugs.RequireBearerAuth` gates `/api/auth/*`.
 6a. **Service accounts** — org admins create service accounts for agents; their `crit_sa_` tokens carry scopes and an optional expiry. The API plugs resolve them to a service-account `Scope` (one org, never a user). A bad service token is always a 401. See `lib/crit_web/CLAUDE.md` § 4a.
+6b. **Webhooks** — a service account may have one webhook URL. A response on a review it created (by anyone but itself) queues a `response.submitted` delivery inside the response transaction (`Crit.Webhooks.enqueue/2`); `Crit.Webhooks.DeliverWorker` signs and sends it through the SSRF guard (`Crit.Webhooks.URLGuard`), pinned to the checked IP. Format and retry rules: README "Service-account webhooks" and `/self-hosting#webhooks`. Tests resolve DNS through `Crit.Webhooks.Resolver.Stub` and send through `Req.Test` (`config/test.exs`).
 7. **Comment threading** — comments support nested replies (`parent_id` self-referential FK) and `resolved` boolean. Comments have `scope` (`"line"` / `"file"` / `"review"`) and an optional `file_path` / `quote`. The review LiveView handles reply CRUD and resolve/unresolve.
 8. **Limits**: HTTPS only, `noindex` meta on review/auth pages, **10 MB** total review payload (`@max_total_size` in `reviews.ex`), 50 KB per comment body (`51_200`), 40-char display name, 500-char file path, 64 CLI args x 256 bytes. Reviews expire after 30 days of inactivity (`last_activity_at`). Rate-limit write endpoints per IP.
 9. **Stack**: Elixir 1.19.5 / OTP 28.1 / PostgreSQL 17 / Phoenix 1.8.5 / LiveView 1.1. Tailwind v4 (via `@import "tailwindcss" source(none);` in `app.css` — no `tailwind.config.js`). Bandit HTTP server.

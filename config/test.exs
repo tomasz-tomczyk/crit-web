@@ -87,4 +87,41 @@ config :bcrypt_elixir, :log_rounds, 4
 
 config :crit, Crit.Mailer, adapter: Swoosh.Adapters.Test
 
-config :crit, Oban, testing: :manual, queues: false, plugins: false
+# ExUnit inserts jobs and runs them by hand. The e2e server runs only the
+# webhooks queue, so a test receiver gets the deliveries. (This merges into
+# config.exs's queue list, so the other queues are paused, not left out.)
+if e2e_mode? do
+  config :crit, Oban,
+    queues: [
+      notifications: [limit: 1, paused: true],
+      maintenance: [limit: 1, paused: true],
+      webhooks: 5
+    ],
+    plugins: false
+else
+  config :crit, Oban, testing: :manual, queues: false, plugins: false
+end
+
+# Webhook DNS comes from Crit.Webhooks.Resolver.Stub. ExUnit resolves every
+# host to a public address unless a test calls Stub.put/2, and never sends
+# real requests (Req.Test). The e2e server takes answers from
+# WEBHOOK_DNS_STUB ("host=ip[,ip][|next lookup];host2=..."; "*" for any
+# host) and falls back to real DNS, so `localhost` receivers work.
+config :crit, :webhook_resolver, Crit.Webhooks.Resolver.Stub
+
+webhook_dns_stub =
+  if e2e_mode? do
+    (System.get_env("WEBHOOK_DNS_STUB") || "")
+    |> String.split(";", trim: true)
+    |> Map.new(fn entry ->
+      [host, answers] = String.split(entry, "=", parts: 2)
+
+      {String.downcase(String.trim(host)),
+       answers |> String.split("|") |> Enum.map(&String.split(&1, ",", trim: true))}
+    end)
+  else
+    %{"*" => [["93.184.216.34"]]}
+  end
+
+config :crit, :webhook_dns_stub, webhook_dns_stub
+config :crit, :webhook_req_options, if(e2e_mode?, do: [], else: [plug: {Req.Test, Crit.Webhooks}])

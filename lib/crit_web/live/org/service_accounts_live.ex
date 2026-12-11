@@ -134,7 +134,8 @@ defmodule CritWeb.Org.ServiceAccountsLive do
   def handle_event("validate_webhook", %{"webhook" => params}, socket) do
     form =
       socket.assigns.service_account
-      |> ServiceAccount.webhook_changeset(params)
+      # No DNS lookups while typing; saving runs the full check.
+      |> ServiceAccount.webhook_changeset(params, resolve: false)
       |> Map.put(:action, :validate)
       |> to_form(as: "webhook")
 
@@ -180,6 +181,45 @@ defmodule CritWeb.Org.ServiceAccountsLive do
 
       {:error, _} ->
         {:noreply, put_flash(socket, :error, "Could not rotate the secret.")}
+    end
+  end
+
+  def handle_event("send_test_event", _params, socket) do
+    scope = socket.assigns.current_scope
+
+    case Webhooks.send_test_event(scope, socket.assigns.service_account) do
+      {:ok, _delivery} ->
+        {:noreply,
+         socket
+         |> load_deliveries()
+         |> put_flash(:info, "Test event queued. Its result shows in the delivery log.")}
+
+      {:error, :no_webhook} ->
+        {:noreply, put_flash(socket, :error, "Set a webhook URL first.")}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Could not send a test event.")}
+    end
+  end
+
+  def handle_event("redeliver", %{"id" => id}, socket) do
+    scope = socket.assigns.current_scope
+
+    case Webhooks.redeliver(scope, socket.assigns.service_account, id) do
+      {:ok, _delivery} ->
+        {:noreply,
+         socket
+         |> load_deliveries()
+         |> put_flash(:info, "Delivery queued again.")}
+
+      {:error, :in_progress} ->
+        {:noreply, put_flash(socket, :error, "That delivery is still being retried.")}
+
+      {:error, :no_webhook} ->
+        {:noreply, put_flash(socket, :error, "Set a webhook URL first.")}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Could not redeliver.")}
     end
   end
 

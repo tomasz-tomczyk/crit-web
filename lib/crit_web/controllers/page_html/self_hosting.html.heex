@@ -268,9 +268,11 @@
         <div class="grid grid-cols-[minmax(160px,320px)_1fr_80px] gap-x-4 items-baseline px-4 py-3 bg-(--crit-bg-card) max-sm:grid-cols-1 max-sm:gap-y-1">
           <div>
             <code class="text-sm font-mono text-(--crit-fg-primary)">POOL_SIZE</code>
-            <span class="ml-2 text-xs font-mono text-(--crit-fg-muted)">10</span>
+            <span class="ml-2 text-xs font-mono text-(--crit-fg-muted)">20</span>
           </div>
-          <p class="text-sm text-(--crit-fg-secondary)">Database connection pool size</p>
+          <p class="text-sm text-(--crit-fg-secondary)">
+            Database connection pool size. Keep it above 16, the background job limit.
+          </p>
           <span class="text-xs font-mono text-(--crit-fg-muted) sm:text-right">optional</span>
         </div>
       </div>
@@ -298,6 +300,20 @@
             <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">crit.example.com</code>
           </p>
           <span class="text-xs font-mono text-(--crit-brand) sm:text-right">required</span>
+        </div>
+        <div class="grid grid-cols-[minmax(160px,320px)_1fr_80px] gap-x-4 items-baseline px-4 py-3 bg-(--crit-bg-card) max-sm:grid-cols-1 max-sm:gap-y-1">
+          <code class="text-sm font-mono text-(--crit-fg-primary)">WEBHOOK_ALLOW_PRIVATE_HOSTS</code>
+          <p phx-no-format class="text-sm text-(--crit-fg-secondary)">
+            Set <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">true</code> to let service-account webhooks reach private, loopback and link-local addresses, over <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">http</code> too. Cloud metadata addresses stay blocked. See <a href="#webhooks" class="crit-link">Webhooks</a>.
+          </p>
+          <span class="text-xs font-mono text-(--crit-fg-muted) sm:text-right">optional</span>
+        </div>
+        <div class="grid grid-cols-[minmax(160px,320px)_1fr_80px] gap-x-4 items-baseline px-4 py-3 bg-(--crit-bg-card) max-sm:grid-cols-1 max-sm:gap-y-1">
+          <code class="text-sm font-mono text-(--crit-fg-primary)">WEBHOOK_ENCRYPTION_KEY</code>
+          <p phx-no-format class="text-sm text-(--crit-fg-secondary)">
+            Key that encrypts webhook signing secrets at rest. Defaults to one derived from <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">SECRET_KEY_BASE</code>. If either changes, rotate each webhook secret.
+          </p>
+          <span class="text-xs font-mono text-(--crit-fg-muted) sm:text-right">optional</span>
         </div>
         <div class="grid grid-cols-[minmax(160px,320px)_1fr_80px] gap-x-4 items-baseline px-4 py-3 bg-(--crit-bg-card) max-sm:grid-cols-1 max-sm:gap-y-1">
           <code class="text-sm font-mono text-(--crit-fg-primary)">PREVIEW_HOST</code>
@@ -861,6 +877,125 @@
           instead of HTTP redirects. This avoids the situation where a proxy
           silently follows the redirect, the browser URL never changes, and the
           page enters a reload loop that trips rate limiting.
+        </li>
+      </ul>
+    </div>
+  </Site.section>
+
+  <%!-- Webhooks --%>
+  <Site.section id="webhooks">
+    <h2 class="text-[clamp(28px,2.6vw,36px)] font-semibold leading-[1.1] tracking-[-0.02em] mb-4">
+      Webhooks<span class="text-(--crit-brand)">.</span>
+    </h2>
+    <div class="text-sm text-(--crit-fg-secondary) leading-relaxed max-w-[720px] space-y-4">
+      <p>
+        An org admin can give a service account a webhook URL (Organization &rarr; Service accounts).
+        When someone else submits a response on a review that account created, crit sends a signed
+        <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">POST</code>
+        to that URL. The account's own responses are not sent to it. Use
+        <strong class="text-(--crit-fg-primary)">Send test event</strong>
+        to check a receiver: it sends a <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">ping</code>.
+      </p>
+
+      <h3 class="text-base font-semibold text-(--crit-fg-primary)">Request</h3>
+      <ul class="list-disc pl-5 space-y-1">
+        <li>
+          <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">X-Crit-Event</code>:
+          <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">response.submitted</code>
+          or <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">ping</code>
+        </li>
+        <li>
+          <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">X-Crit-Delivery</code>: the delivery id. Retries and redeliveries keep it, so use it to drop duplicates.
+        </li>
+        <li>
+          <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">X-Crit-Timestamp</code>: Unix seconds when this attempt was signed.
+        </li>
+        <li>
+          <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">X-Crit-Signature-256</code>:
+          <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">sha256=</code>
+          followed by the hex HMAC-SHA256 of <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">&lt;timestamp&gt;.&lt;body&gt;</code>,
+          keyed with the whole signing secret (including <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">whsec_</code>).
+        </li>
+      </ul>
+
+      <pre
+        phx-no-curly-interpolation
+        class="text-xs font-mono bg-(--crit-bg-card) border border-(--crit-border) rounded-lg p-4 overflow-x-auto"
+      >{
+  "event": "response.submitted",
+  "delivery_id": "6e987bc7-06ce-4fb1-abca-881cd02222a5",
+  "occurred_at": "2026-12-10T14:54:19Z",
+  "review": {
+    "token": "KQ2MWBY2S775yOwOxgxME",
+    "url": "https://crit.example.com/r/KQ2MWBY2S775yOwOxgxME",
+    "review_round": 2
+  },
+  "response": {
+    "id": "9c5ee2b8-7dc8-4235-9b35-2a88114d0535",
+    "state": "changes_requested",
+    "author": "Ana",
+    "author_type": "user",
+    "author_is_org_member": true,
+    "comments_url": "https://crit.example.com/api/reviews/KQ2MWBY2S775yOwOxgxME/comments"
+  }
+}</pre>
+      <p>
+        <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">state</code>
+        is <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">commented</code>,
+        <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">approved</code>
+        or <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">changes_requested</code>;
+        <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">author_type</code>
+        is <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">user</code>
+        or <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">service_account</code>.
+        <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">author_is_org_member</code>
+        is true when the author is a member of the review's organization when the event is sent,
+        or a service account of that organization; it is never null.
+        A <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">ping</code>
+        has <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">event</code>, <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">delivery_id</code>,
+        <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">occurred_at</code>
+        and <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">service_account.name</code>.
+        Fetch the comments with the account's token at <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">comments_url</code>.
+      </p>
+
+      <h3 class="text-base font-semibold text-(--crit-fg-primary)">Verify the signature</h3>
+      <p>
+        Sign the raw body bytes, not re-encoded JSON. Refuse timestamps more than five minutes old.
+      </p>
+      <pre class="text-xs font-mono bg-(--crit-bg-card) border border-(--crit-border) rounded-lg p-4 overflow-x-auto">import hashlib, hmac, time
+
+def verify(secret: str, headers, body: bytes) -> bool:
+    timestamp = headers["X-Crit-Timestamp"]
+    if abs(time.time() - int(timestamp)) > 300:
+        return False
+    mac = hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256)
+    expected = "sha256=" + mac.hexdigest()
+    return hmac.compare_digest(expected, headers["X-Crit-Signature-256"])</pre>
+
+      <h3 class="text-base font-semibold text-(--crit-fg-primary)">Delivery</h3>
+      <ul class="list-disc pl-5 space-y-1">
+        <li>
+          Answer with a 2xx within 10 seconds. Redirects are not followed and count as failures.
+        </li>
+        <li>
+          A 408, 429, 5xx, timeout or connection error is retried: 8 attempts over about a day.
+          Any other 4xx stops the delivery.
+        </li>
+        <li>
+          Deliveries can arrive more than once and out of order. Order by
+          <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">review.review_round</code>
+          and <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">occurred_at</code>, or poll
+          <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">GET /api/reviews/:token/status</code>
+          for the current state.
+        </li>
+        <li>
+          After 3 days of failed deliveries with no success, the webhook is turned off. Save the URL again to turn it back on. The delivery log on the service account page has a
+          <strong class="text-(--crit-fg-primary)">Redeliver</strong>
+          button for each finished delivery.
+        </li>
+        <li>
+          The URL must be <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">https</code>
+          (or <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">http</code>
+          on a self-hosted instance) and resolve only to public addresses. crit checks this on save and before each delivery, and connects to the address it checked. To reach agents on an internal network, set <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">WEBHOOK_ALLOW_PRIVATE_HOSTS=true</code>.
         </li>
       </ul>
     </div>

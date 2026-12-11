@@ -14,7 +14,8 @@ defmodule Crit.Reviews do
     ServiceAccount,
     Settings,
     Statistics,
-    User
+    User,
+    Webhooks
   }
 
   alias Crit.Accounts.Scope
@@ -2539,8 +2540,10 @@ defmodule Crit.Reviews do
     |> Ecto.Multi.run(:published, fn repo, %{response: response} ->
       publish_drafts(repo, scope, review, response)
     end)
-    # Phase G hook: enqueue the `response.submitted` webhook here, inside the
-    # transaction (outbox), with `Crit.Webhooks.enqueue/2`.
+    # Outbox: the webhook delivery commits or rolls back with the response.
+    |> Ecto.Multi.run(:webhook, fn _repo, %{review: current, response: response} ->
+      Webhooks.enqueue(current, response)
+    end)
     |> Repo.transaction()
     |> case do
       {:ok, %{response: response, review: current}} ->
@@ -2645,7 +2648,9 @@ defmodule Crit.Reviews do
         |> Ecto.Changeset.put_change(:response_id, response.id)
       end)
       |> Ecto.Multi.run(:statistics, &Statistics.increment_comment/2)
-      # Phase G hook: enqueue the `response.submitted` webhook here too.
+      |> Ecto.Multi.run(:webhook, fn _repo, %{review: current, response: response} ->
+        Webhooks.enqueue(current, response)
+      end)
       |> Repo.transaction()
       |> case do
         {:ok, %{comment: comment, response: response, review: current}} ->
