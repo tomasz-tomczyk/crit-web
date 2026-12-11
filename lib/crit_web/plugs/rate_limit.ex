@@ -11,6 +11,12 @@ defmodule CritWeb.Plugs.RateLimit do
       sent on a 429 response. Pass `:json` from API pipelines.
     * `:bucket` — independent rate-limit bucket (default `"global"`).
     * `:methods` — HTTP methods to limit (default all methods).
+
+  Requests carrying a service-account token (`Bearer crit_sa_…`) are keyed on
+  a hash of the token instead of the IP: agents often share CI egress IPs,
+  and one agent must not use up another's budget. The token is not verified
+  here; a made-up one gets a 401 from the auth plug, and those failures are
+  throttled per IP (`CritWeb.BearerAuth`).
   """
 
   import Plug.Conn
@@ -36,9 +42,8 @@ defmodule CritWeb.Plugs.RateLimit do
       limit = Keyword.get(opts, :limit, @default_limit)
       response = Keyword.get(opts, :response, :text)
       bucket = Keyword.get(opts, :bucket, "global")
-      ip = conn.remote_ip |> :inet.ntoa() |> to_string()
 
-      case Crit.RateLimit.hit("#{bucket}:#{ip}", @window, limit) do
+      case Crit.RateLimit.hit("#{bucket}:#{caller_key(conn)}", @window, limit) do
         {:allow, _} ->
           conn
 
@@ -51,6 +56,16 @@ defmodule CritWeb.Plugs.RateLimit do
           |> send_resp(429, body)
           |> halt()
       end
+    end
+  end
+
+  defp caller_key(conn) do
+    case CritWeb.BearerAuth.bearer_token(conn) do
+      {:ok, "crit_sa_" <> _ = token} ->
+        "sa:" <> (:crypto.hash(:sha256, token) |> Base.url_encode64(padding: false))
+
+      _ ->
+        conn.remote_ip |> :inet.ntoa() |> to_string()
     end
   end
 

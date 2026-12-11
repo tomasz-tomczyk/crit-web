@@ -2,7 +2,7 @@ defmodule CritWeb.Components.ReviewTable do
   use Phoenix.Component
   use Phoenix.VerifiedRoutes, endpoint: CritWeb.Endpoint, router: CritWeb.Router
 
-  alias Crit.Reviews
+  alias Crit.{DisplayName, Reviews}
 
   import CritWeb.CoreComponents, only: [icon: 1]
   import CritWeb.Helpers, only: [split_path: 1, date_label: 1, time_ago: 1]
@@ -31,7 +31,10 @@ defmodule CritWeb.Components.ReviewTable do
       <div class="flex items-center px-4 py-2.5 text-[11px] uppercase tracking-[0.08em] text-(--crit-fg-muted) font-medium border-b border-(--crit-border) bg-(--crit-bg-card) max-sm:hidden">
         <div class="flex-1 min-w-0 pl-8">Review</div>
         <div class="w-[130px] shrink-0 text-left">Visibility</div>
-        <div class="w-[130px] shrink-0 text-left">
+        <div class={[
+          "shrink-0 text-left",
+          if(@variant == :org, do: "w-[190px]", else: "w-[130px]")
+        ]}>
           {if @variant == :org, do: "Author", else: "Updated"}
         </div>
         <div class="w-[50px] shrink-0 text-right">
@@ -55,8 +58,12 @@ defmodule CritWeb.Components.ReviewTable do
             <div class="min-w-0">
               <% display_path = Reviews.display_filename(review) %>
               <% {dir, file} = split_path(display_path) %>
-              <div class="font-semibold text-sm text-(--crit-fg-primary) leading-tight truncate">
-                <span class="text-(--crit-fg-muted) font-normal">{dir}</span>{file}
+              <div class="flex items-center gap-2 min-w-0">
+                <div class="font-semibold text-sm text-(--crit-fg-primary) leading-tight truncate">
+                  <span class="text-(--crit-fg-muted) font-normal">{dir}</span>{file}
+                </div>
+                <%!-- The org list shows the label in the author column instead. --%>
+                <.bot_badge :if={@variant != :org and Reviews.summary_by_service_account?(review)} />
               </div>
               <div class="text-xs text-(--crit-fg-muted) mt-0.5 truncate font-mono">
                 {display_path}
@@ -68,7 +75,10 @@ defmodule CritWeb.Components.ReviewTable do
             <.visibility_badge review={review} />
           </div>
 
-          <div class="w-[130px] shrink-0 text-sm text-(--crit-fg-muted) max-sm:hidden">
+          <div class={[
+            "shrink-0 text-sm text-(--crit-fg-muted) max-sm:hidden",
+            if(@variant == :org, do: "w-[190px]", else: "w-[130px]")
+          ]}>
             <%= if @variant == :org do %>
               <.author_cell review={review} />
             <% else %>
@@ -164,9 +174,49 @@ defmodule CritWeb.Components.ReviewTable do
     """
   end
 
+  @doc """
+  The outlined "bot" label after a service account's name (GitHub style).
+  Screen readers hear "service account".
+  """
+  def bot_badge(assigns) do
+    ~H"""
+    <span
+      data-role="bot-badge"
+      class="shrink-0 inline-flex items-center rounded-full border border-(--crit-bot-label-border) px-[7px] h-[18px] text-xs font-medium leading-none text-(--crit-bot-label-fg) whitespace-nowrap"
+    >
+      <span aria-hidden="true">bot</span><span class="sr-only">service account</span>
+    </span>
+    """
+  end
+
+  @doc """
+  A service account's name without the "[bot]" suffix, then the bot label.
+  The full name stays in the title. The name truncates; the label never shrinks.
+  """
+  attr :name, :string, required: true, doc: "the full name, ending in [bot]"
+  attr :class, :any, default: "text-xs text-(--crit-fg-primary) font-medium"
+
+  def bot_author(assigns) do
+    ~H"""
+    <span
+      data-role="bot-author"
+      title={@name <> " · service account"}
+      class="inline-flex items-center gap-[5px] min-w-0 max-w-full align-middle"
+    >
+      <span class={["truncate min-w-0", @class]}>{DisplayName.strip_bot_suffix(@name)}</span>
+      <.bot_badge />
+    </span>
+    """
+  end
+
   defp author_cell(assigns) do
+    review = assigns.review
+    author_name = Reviews.summary_author_name(review)
+    bot? = Reviews.summary_by_service_account?(review)
+    shown_name = if bot?, do: DisplayName.strip_bot_suffix(author_name), else: author_name
+
     initials =
-      case assigns.review.author_name do
+      case shown_name do
         nil ->
           "?"
 
@@ -179,25 +229,37 @@ defmodule CritWeb.Components.ReviewTable do
           |> String.upcase()
       end
 
-    assigns = assign(assigns, :initials, initials)
+    assigns = assign(assigns, initials: initials, author_name: author_name, bot?: bot?)
 
     ~H"""
-    <div class="flex items-center gap-2">
+    <div class="flex items-center gap-2 min-w-0">
       <%= if @review.author_avatar_url do %>
         <img
           src={@review.author_avatar_url}
           alt=""
-          class="size-6 rounded-full shrink-0"
+          class={["size-6 shrink-0", if(@bot?, do: "rounded", else: "rounded-full")]}
         />
       <% else %>
-        <span class="size-6 rounded-full bg-[rgba(122,162,247,0.18)] text-[#7aa2f7] inline-flex items-center justify-center text-[9px] font-semibold shrink-0">
+        <span
+          aria-hidden="true"
+          class={[
+            "size-6 bg-[rgba(122,162,247,0.18)] text-[#7aa2f7] inline-flex items-center justify-center text-[9px] font-semibold shrink-0",
+            if(@bot?, do: "rounded", else: "rounded-full")
+          ]}
+        >
           {@initials}
         </span>
       <% end %>
       <div class="min-w-0">
-        <div class="text-xs text-(--crit-fg-primary) font-medium truncate leading-tight">
-          {@review.author_name || "Unknown"}
-        </div>
+        <%= if @bot? do %>
+          <div class="flex leading-tight">
+            <.bot_author name={@author_name} />
+          </div>
+        <% else %>
+          <div class="text-xs text-(--crit-fg-primary) font-medium truncate leading-tight">
+            {@author_name || "Unknown"}
+          </div>
+        <% end %>
         <div class="text-[11px] text-(--crit-fg-muted) leading-tight">
           {time_ago(@review.last_activity_at)}
         </div>

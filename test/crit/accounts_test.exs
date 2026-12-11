@@ -23,6 +23,16 @@ defmodule Crit.AccountsTest do
       assert user.avatar_url == "https://avatars.githubusercontent.com/u/99887766"
     end
 
+    test "strips a [bot] suffix from the provider name instead of failing sign-in" do
+      params = Map.merge(@oauth_params, %{"sub" => "bot-1", "name" => "dependabot [BOT]"})
+      assert {:ok, user} = Accounts.find_or_create_from_oauth("github", params)
+      assert user.name == "dependabot"
+
+      params = Map.merge(@oauth_params, %{"sub" => "bot-2", "name" => "[bot]", "email" => nil})
+      assert {:ok, user} = Accounts.find_or_create_from_oauth("github", params)
+      assert user.name == nil
+    end
+
     test "returns existing user on subsequent login" do
       {:ok, user1} = Accounts.find_or_create_from_oauth("github", @oauth_params)
       {:ok, user2} = Accounts.find_or_create_from_oauth("github", @oauth_params)
@@ -68,6 +78,13 @@ defmodule Crit.AccountsTest do
     test "returns error when sub (provider uid) is missing" do
       assert {:error, _changeset} =
                Accounts.find_or_create_from_oauth("github", %{"name" => "No ID"})
+    end
+  end
+
+  describe "upsert_user_by_email/1 names" do
+    test "strips a [bot] suffix from the name taken from the email" do
+      assert {:ok, user} = Accounts.upsert_user_by_email("helper[bot]@example.com")
+      assert user.name == "helper"
     end
   end
 

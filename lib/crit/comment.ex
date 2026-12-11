@@ -22,6 +22,13 @@ defmodule Crit.Comment do
     belongs_to :review, Crit.Review
     belongs_to :parent, Crit.Comment
     belongs_to :user, Crit.User
+    # Set when a service account wrote the comment. Mutually exclusive with
+    # `user_id` (DB check `comments_single_author_check`).
+    belongs_to :service_account, Crit.ServiceAccount
+    # A pending comment is a draft visible only to its author until the
+    # author submits a response, which sets `response_id`.
+    field :pending, :boolean, default: false
+    belongs_to :response, Crit.ReviewResponse
     has_many :replies, Crit.Comment, foreign_key: :parent_id, preload_order: [asc: :inserted_at]
 
     timestamps(type: :utc_datetime)
@@ -117,4 +124,12 @@ defmodule Crit.Comment do
     kb = div(max, 1024)
     validate_length(changeset, :body, max: max, message: "must be at most #{kb} KB")
   end
+
+  @doc """
+  Who wrote the comment: `"service_account"`, `"user"` or `"identity"`
+  (an anonymous visitor or an imported comment).
+  """
+  def author_type(%__MODULE__{service_account_id: id}) when not is_nil(id), do: "service_account"
+  def author_type(%__MODULE__{user_id: id}) when not is_nil(id), do: "user"
+  def author_type(%__MODULE__{}), do: "identity"
 end

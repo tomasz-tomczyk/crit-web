@@ -74,13 +74,41 @@ Layouts and the settings page (which serve authenticated users their own info be
 
 ### 4. Mutual exclusion invariant
 
-`scope.user` and `scope.identity` are mutually exclusive. Never both set.
+A scope is one of three kinds. Never mix them.
+
+| Kind | Set fields | Built by |
+|---|---|---|
+| User | `user` (+ `organization`/`membership` after `put_organization/3`) | `for_user/1`, `for_session/1` |
+| Anonymous visitor | `identity`, or nothing (API caller without a token) | `for_visitor/2`, `for_session/1` |
+| Service account | `service_account`, its `organization`, `token_scopes` | `for_service_account/2` |
 
 - `Scope.for_session/1` resolves `user_id` first; if a user is found, identity is dropped.
 - `Scope.for_user/1` zeroes identity.
 - `Scope.for_visitor/2` only sets identity.
+- `Scope.for_service_account/2` sets no `user`, `identity` or `membership`, so `user_id/1` is nil and `org_admin?/1` is false. `display_name` is `"<name>[bot]"`.
 
 Always construct scopes via these public constructors. Never `%Scope{user: ..., identity: ...}` directly — bypassing the constructors lets you build illegal states.
+
+### 4a. Service-account scopes
+
+A service account is an org-owned agent that calls the API with a `crit_sa_` token (`Crit.ServiceAccounts`). It is not a user and not an org member.
+
+- **Only API pipelines resolve it.** `CritWeb.BearerAuth` (used by `Plugs.ApiAuth` and `Plugs.RequireBearerAuth`) turns the token into `conn.assigns.current_scope`. Browser routes (LiveViews, `RawController`) never see one. A bad service token (unknown, revoked, expired) is always a 401, on hosted too; only a bad *user* token falls back to anonymous on hosted. Read the header only through `BearerAuth.from_conn/1`: the scheme is case-insensitive, and more than one `Authorization` header, or a `crit_sa_` value under any scheme that fails to verify, is a 401 in every mode.
+- **Token scopes are checked per action.** Every controller reachable from `/api` declares `plug CritWeb.Plugs.RequireTokenScope, action: ["reviews:read", ...]`. An action missing from that map is refused to service accounts (403, deny by default). Scopes: `reviews:read`, `reviews:write`, `reviews:delete`, `comments:read`, `comments:write`. Scopes only narrow service accounts; they never apply to users. Use `Scope.service_account?/1` and `Scope.has_scope?/2`, never read `token_scopes` directly.
+- **One org, always.** `Reviews.check_org_access/2` lets a service account reach only reviews of its own org (public reviews of other orgs and personal reviews are refused). `create_review` defaults to its org and refuses any other `org` slug. `list_reviews_page` lists only its org.
+- **Attribution.** Every comment it writes, including comments in a share payload, gets its `service_account_id` and the name `"<name>[bot]"`; payload author names are ignored. A re-share keeps an existing comment's `service_account_id` (or `user_id`), see § 4b. Comment JSON, exports and the review page read `author_type` (`user` / `identity` / `service_account`) from `Comment.author_type/1`; the review page shows the name without `[bot]` plus an outlined `.crit-bot-label` (`bot`, read as "service account"; `assets/js/author-badge.js`), and review lists use `ReviewTable.bot_author/1` (the org table puts it in the author column). People can't pick a name ending in `[bot]` (`Crit.DisplayName.parse/1`, `User` changesets). Names people don't pick are stripped with `DisplayName.strip_bot_suffix/1` instead of rejected: an OAuth profile name or trusted-proxy email name on sign-up, and a user's or anonymous sharer's payload `author_display_name` (a bare `[bot]` becomes nil).
+- **Ownership on top of scopes.** It may update or delete only reviews with its own `service_account_id`, and edit, delete or resolve only comments with its own `service_account_id`. The human "review owner can resolve any comment" rule does not apply to it.
+- **delete_token is not enough for its reviews.** `Reviews.check_token_actor/2` runs after a `delete_token` match on upsert and delete: a review with `service_account_id` set needs that service account's bearer token.
+- **Pattern-match the kind** when a function must behave differently: `%Scope{service_account: %ServiceAccount{}}` first, then the user/visitor clauses. Don't infer "anonymous" from `Scope.user_id(scope) == nil`: a service account also has no user id.
+
+### 4b. Re-share with an explicit `comments` list
+
+`PUT /api/reviews/:token` with `comments` runs `Reviews.replace_comments/4`. The CLI sends web-written comments it fetched as `{external_id: "web-N", web_id: <crit-web id>, user_id, body, ...}`; it never writes the web id into `external_id`.
+
+- **Matching.** A payload comment names a stored top-level comment by `web_id` first, then by `external_id`. `web_id` counts only for a comment of this review; any other value names nothing. Each stored row is named at most once (first entry wins; a duplicate is inserted as new). A reply matches the same way, but only among the stored replies of the comment its parent named.
+- **A match is updated in place.** It keeps its id, `user_id`, `service_account_id`, `author_identity`, display name, `response_id` and `pending`; the payload never sets or changes these. Lines, file, anchor, quote and `resolved` come from the payload. The body comes from the payload only when the caller wrote the comment (same user, same service account, or an unverified `"imported"` / same-visitor comment); someone else's words stay. A matched reply keeps its author, and takes the payload body only if the caller wrote it.
+- **No match.** Stored rows no payload entry names are deleted; payload entries that name nothing are inserted with bearer-token attribution (§ 4a and `resolve_attribution`). An old CLI without `web_id` therefore still replaces a web comment with a new imported row, but it can't take over a comment it names by `external_id`.
+- **Service accounts** never change what they didn't write: a payload entry naming such a comment (by `web_id`, `external_id` or `id`) leaves it as it is, and only the service account's own replies under it come from the payload.
 
 ### 5. Authorising a mutation: `resolve_comment` as the worked example
 
@@ -233,6 +261,7 @@ Org membership for reviews must be checked on **every access path**, not just th
 | LiveView `/r/:token` | `ReviewLive.mount_review/4` via `Reviews.check_org_access/2` |
 | Unauthenticated gate | `UserAuth.check_org_visibility_gate/1` (redirects to login) |
 | API `GET /api/reviews/:token/*` | `ApiController` — `Reviews.check_org_access/2` in each action |
+| API `PUT /api/reviews/:token` | `ApiController.update/2` — `Reviews.check_org_access/2` after the `delete_token` match |
 | Raw `GET /r/:token/raw/*` | `RawController.show/2` — `Reviews.check_org_access/2` |
 
 When adding a new endpoint that reads review content by token, it **must** call `Reviews.check_org_access(review, scope)` before returning data.

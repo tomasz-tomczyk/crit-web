@@ -1,5 +1,15 @@
 defmodule Crit.Accounts.Scope do
-  alias Crit.User
+  @moduledoc """
+  Who is acting. Three kinds, never mixed:
+
+    * user: `user` set (`for_user/1`, `for_session/1`)
+    * anonymous visitor: `identity` set, or nothing set (`for_visitor/2`)
+    * service account: `service_account` + its `organization` + the token's
+      `token_scopes` (`for_service_account/2`). `user`, `identity` and
+      `membership` stay nil, so `user_id/1` is nil and `org_admin?/1` is false.
+  """
+
+  alias Crit.{ServiceAccount, User}
   alias Crit.Organizations.{Organization, OrganizationMembership}
 
   defstruct user: nil,
@@ -7,7 +17,9 @@ defmodule Crit.Accounts.Scope do
             display_name: nil,
             role: nil,
             organization: nil,
-            membership: nil
+            membership: nil,
+            service_account: nil,
+            token_scopes: []
 
   @type role :: :admin | :user | nil
 
@@ -17,7 +29,9 @@ defmodule Crit.Accounts.Scope do
           display_name: String.t() | nil,
           role: role(),
           organization: Organization.t() | nil,
-          membership: OrganizationMembership.t() | nil
+          membership: OrganizationMembership.t() | nil,
+          service_account: ServiceAccount.t() | nil,
+          token_scopes: [String.t()]
         }
 
   @doc """
@@ -73,6 +87,24 @@ defmodule Crit.Accounts.Scope do
 
   def for_user(nil), do: %__MODULE__{}
 
+  @doc """
+  Build scope for a service account authenticated with a token holding
+  `token_scopes`. The service account's organization must be preloaded: it is
+  the only org this scope can ever reach.
+  """
+  def for_service_account(
+        %ServiceAccount{organization: %Organization{} = org} = service_account,
+        token_scopes
+      )
+      when is_list(token_scopes) do
+    %__MODULE__{
+      service_account: service_account,
+      organization: org,
+      token_scopes: token_scopes,
+      display_name: service_account.name <> "[bot]"
+    }
+  end
+
   @doc "Replace the user (used by SettingsLive after profile update)."
   def put_user(%__MODULE__{} = scope, %User{} = user) do
     %{scope | user: user, display_name: display_name_for(user), role: user.role}
@@ -95,6 +127,25 @@ defmodule Crit.Accounts.Scope do
   @doc "Returns the user_id, or nil if anonymous."
   def user_id(%__MODULE__{user: nil}), do: nil
   def user_id(%__MODULE__{user: %User{id: id}}), do: id
+
+  @doc "True if the scope is a service account."
+  def service_account?(%__MODULE__{service_account: %ServiceAccount{}}), do: true
+  def service_account?(_), do: false
+
+  @doc "Returns the service account id, or nil for users and visitors."
+  def service_account_id(%__MODULE__{service_account: %ServiceAccount{id: id}}), do: id
+  def service_account_id(%__MODULE__{}), do: nil
+
+  @doc """
+  True if a service-account scope's token holds `token_scope` (for example
+  `"reviews:write"`). Always false for users and visitors: token scopes only
+  narrow service accounts, so callers check `service_account?/1` first.
+  """
+  def has_scope?(%__MODULE__{service_account: %ServiceAccount{}, token_scopes: scopes}, scope)
+      when is_binary(scope),
+      do: scope in scopes
+
+  def has_scope?(%__MODULE__{}, _scope), do: false
 
   @doc "True if the scope has the instance admin role."
   def admin?(%__MODULE__{role: :admin}), do: true

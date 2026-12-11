@@ -225,6 +225,10 @@
   --author-5-bg: rgba(85,200,200,0.15);
   --author-5-border: rgba(85,200,200,0.35);
   --author-5-fg: #60d0d0;
+
+  /* Bot label (service-account authors) */
+  --crit-bot-label-fg: #a9b1d6;
+  --crit-bot-label-border: #4b5274;
 }
 
 /* Content width toggle (matches crit local) */
@@ -399,6 +403,10 @@
   --author-5-bg: rgba(85,200,200,0.15);
   --author-5-border: rgba(85,200,200,0.35);
   --author-5-fg: #60d0d0;
+
+  /* Bot label (service-account authors) */
+  --crit-bot-label-fg: #a9b1d6;
+  --crit-bot-label-border: #4b5274;
 }
 
 [data-theme="light"] {
@@ -568,6 +576,10 @@
   --author-5-bg: rgba(14,110,110,0.10);
   --author-5-border: rgba(14,110,110,0.25);
   --author-5-fg: #0e6e6e;
+
+  /* Bot label (service-account authors) */
+  --crit-bot-label-fg: #59636e;
+  --crit-bot-label-border: #8c959f;
 }
 
 /* System preference: light — overrides dark :root defaults when OS is light */
@@ -739,6 +751,10 @@
     --author-5-bg: rgba(14,110,110,0.10);
     --author-5-border: rgba(14,110,110,0.25);
     --author-5-fg: #0e6e6e;
+
+    /* Bot label (service-account authors) */
+    --crit-bot-label-fg: #59636e;
+    --crit-bot-label-border: #8c959f;
   }
 }
 
@@ -1584,7 +1600,7 @@ svg[id^="crit-mermaid-"] foreignObject > div {
 /* ===== Comment Cards ===== */
 .comment-block { padding: 0; }
 .comment-card { margin: 6px 0; border: 1px solid var(--crit-border-comment); border-radius: var(--crit-r-md); background: var(--crit-editor-comment-bg); overflow: hidden; font-family: var(--crit-font-body); }
-.comment-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; background: var(--crit-brand-subtle); border-bottom: 1px solid var(--crit-border); font-size: 12px; color: var(--crit-editor-fg-muted); }
+.comment-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 14px; background: var(--crit-brand-subtle); border-bottom: 1px solid var(--crit-border); font-size: 12px; color: var(--crit-editor-fg-muted); }
 .comment-line-ref { font-weight: 600; color: var(--crit-brand); font-family: var(--crit-font-mono); }
 /* A quoted comment's label links to its quote in a rendered document (document-renderer.js). */
 .comment-line-ref[role="link"] { cursor: pointer; }
@@ -2426,8 +2442,11 @@ html[data-theme="light"] .crit-toggle-btn--active {
 
 .comment-header-left {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  /* Long names wrap: 4px between rows, 10px between items */
+  gap: 4px 10px;
+  min-width: 0;
 }
 
 /* ===== Author Badge ===== */
@@ -2439,6 +2458,34 @@ html[data-theme="light"] .crit-toggle-btn--active {
   border: 1px solid;
   white-space: nowrap;
 }
+
+/* Author + bot label: "@name" then an outlined "bot" pill (GitHub style).
+   Same rules as crit's style.css. */
+.crit-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.crit-author > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crit-author-name { font-weight: 600; color: var(--crit-fg-primary); }
+.crit-bot-label {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  font: 500 11px/1 var(--crit-font-body);
+  color: var(--crit-bot-label-fg);
+  background: transparent;
+  border: 1px solid var(--crit-bot-label-border);
+  border-radius: 9999px;
+  white-space: nowrap;
+}
+/* Square corners for bots; people stay round */
+.crit-author--bot .comment-author-badge { border-radius: var(--crit-r-sm); }
 
 /* Outdated comments: line comments whose line the file no longer has. They
    are listed with the file-level comments (same styles as crit). */
@@ -2621,8 +2668,10 @@ html[data-theme="light"] .crit-toggle-btn--active {
 
 .reply-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
+  min-width: 0;
 }
 
 .reply-time {
