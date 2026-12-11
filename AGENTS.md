@@ -32,7 +32,7 @@ crit-web/
 │   │   ├── service_accounts.ex             # Org-owned agent accounts + `crit_sa_` tokens (create, verify, revoke, expiring_soon)
 │   │   ├── service_account.ex / service_account_token.ex # Their schemas (token scopes, optional expiry, soft revoke)
 │   │   ├── review_response.ex              # A verdict on one review round (commented/approved/changes_requested)
-│   │   ├── webhooks.ex / webhook_delivery.ex / webhooks/cleanup_worker.ex # Webhook delivery log + 30-day cleanup cron
+│   │   ├── webhooks.ex / webhook_delivery.ex / webhooks/cleanup_worker.ex # Webhook secret encryption, URL check, delivery log + 30-day cleanup cron
 │   │   ├── device_codes.ex / device_code.ex / device_codes/cleanup_worker.ex # OAuth device flow (Oban cron cleanup)
 │   │   ├── sentry_filter.ex / sentry_http_client.ex # Sentry plumbing
 │   ├── crit_web/
@@ -57,6 +57,7 @@ crit-web/
 │   │   │       ├── reviews_live.ex  # /orgs/:org_slug/reviews
 │   │   │       ├── members_live.ex  # /orgs/:org_slug/members — members, roles, invites (send/resend/revoke for admins)
 │   │   │       ├── settings_live.ex # /orgs/:org_slug/settings — name/slug (admin)
+│   │   │       ├── service_accounts_live.ex # /orgs/:org_slug/service-accounts[/:id] — service accounts, tokens, webhook (admin)
 │   │   │       └── invite_accept_live.ex # /invites/:token — accept/decline from email link
 │   │   ├── components/              # core_components.ex, layouts.ex
 │   │   └── plugs/                   # security_headers, rate_limit, api_auth, require_bearer_auth, require_token_scope, localhost_cors, canonical_host
@@ -142,6 +143,7 @@ CI runs the same sequence in `.github/workflows/ci.yml` (Postgres 17 service, El
 - `/orgs`, `/orgs/new`, `/invites/:token` — `live_session :user`, requires authenticated user
 - `/orgs/:org_slug`, `/orgs/:org_slug/reviews`, `/orgs/:org_slug/members` — `live_session :org`, requires authenticated user + org membership (slug in URL). Invites are managed on the members page.
 - `/orgs/:org_slug/settings` — `live_session :org_admin`, requires authenticated user + org membership + admin role
+- `/orgs/:org_slug/service-accounts`, `/orgs/:org_slug/service-accounts/:id` — `live_session :org_admin`; service accounts, their tokens (reveal once), webhook URL and secret, reviews and delivery log (`Org.ServiceAccountsLive`, linked from org settings)
 - `/overview` — `live_session :admin`, selfhost admin only
 - `/admin/users`, `/admin/settings` — `live_session :admin_panel`, selfhosted only, instance admin
 

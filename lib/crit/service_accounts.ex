@@ -11,7 +11,7 @@ defmodule Crit.ServiceAccounts do
 
   alias Crit.Accounts.Scope
   alias Crit.Repo
-  alias Crit.{ServiceAccount, ServiceAccountToken}
+  alias Crit.{ServiceAccount, ServiceAccountToken, Webhooks}
 
   @token_prefix "crit_sa_"
   @default_expiry_days 90
@@ -22,6 +22,28 @@ defmodule Crit.ServiceAccounts do
 
   def token_prefix, do: @token_prefix
   def default_expiry_days, do: @default_expiry_days
+  def expiring_soon_days, do: @expiring_soon_days
+
+  @doc """
+  A token's state at `now`, for display: `:revoked`, `:expired`,
+  `:expiring_soon` (active, expires within #{@expiring_soon_days} days) or
+  `:active`.
+  """
+  def token_status(%ServiceAccountToken{revoked_at: %DateTime{}}, _now), do: :revoked
+  def token_status(%ServiceAccountToken{expires_at: nil}, _now), do: :active
+
+  def token_status(%ServiceAccountToken{expires_at: %DateTime{} = expires_at}, now) do
+    cond do
+      DateTime.compare(expires_at, now) != :gt ->
+        :expired
+
+      DateTime.compare(expires_at, DateTime.add(now, @expiring_soon_days, :day)) != :gt ->
+        :expiring_soon
+
+      true ->
+        :active
+    end
+  end
 
   ## Service accounts
 
@@ -72,6 +94,105 @@ defmodule Crit.ServiceAccounts do
     end
   end
 
+  @doc """
+  Deletes a service account, its tokens and its delivery log. Its reviews and
+  comments stay, with `service_account_id` cleared. Org admins only.
+  """
+  def delete(%Scope{} = scope, %ServiceAccount{} = service_account) do
+    with :ok <- check_org_admin(scope),
+         :ok <- check_belongs_to_org(scope, service_account) do
+      Repo.delete(service_account)
+    end
+  end
+
+  @doc """
+  Sets or clears the webhook URL. Org admins only.
+
+  Saving a URL also re-enables a webhook that was disabled after failures. The
+  first time a URL is set, a signing secret is generated. A blank URL clears
+  the URL and the secret.
+
+  Returns `{:ok, service_account, secret}`, where `secret` is the new
+  plaintext secret (shown once) or nil when no secret was generated, or
+  `{:error, :unauthorized}` / `{:error, changeset}`.
+  """
+  def update_webhook(%Scope{} = scope, %ServiceAccount{} = service_account, attrs)
+      when is_map(attrs) do
+    with :ok <- check_org_admin(scope),
+         :ok <- check_belongs_to_org(scope, service_account) do
+      changeset = ServiceAccount.webhook_changeset(service_account, attrs)
+
+      {changeset, secret} =
+        case Ecto.Changeset.get_field(changeset, :webhook_url) do
+          nil ->
+            {Ecto.Changeset.change(changeset,
+               webhook_secret_encrypted: nil,
+               webhook_disabled_at: nil
+             ), nil}
+
+          _url when is_nil(service_account.webhook_secret_encrypted) ->
+            secret = Webhooks.generate_secret()
+
+            {Ecto.Changeset.change(changeset,
+               webhook_secret_encrypted: Webhooks.encrypt_secret(secret),
+               webhook_disabled_at: nil
+             ), secret}
+
+          _url ->
+            {Ecto.Changeset.change(changeset, webhook_disabled_at: nil), nil}
+        end
+
+      case Repo.update(changeset) do
+        {:ok, updated} -> {:ok, updated, secret}
+        {:error, changeset} -> {:error, changeset}
+      end
+    end
+  end
+
+  @doc """
+  Replaces the webhook signing secret. The old one stops working at once.
+  Org admins only. Returns `{:ok, service_account, secret}` with the new
+  plaintext, or `{:error, :no_webhook}` when no URL is set.
+  """
+  def rotate_webhook_secret(%Scope{} = scope, %ServiceAccount{} = service_account) do
+    with :ok <- check_org_admin(scope),
+         :ok <- check_belongs_to_org(scope, service_account),
+         :ok <- check_has_webhook(service_account) do
+      secret = Webhooks.generate_secret()
+
+      service_account
+      |> Ecto.Changeset.change(webhook_secret_encrypted: Webhooks.encrypt_secret(secret))
+      |> Repo.update()
+      |> case do
+        {:ok, updated} -> {:ok, updated, secret}
+        {:error, changeset} -> {:error, changeset}
+      end
+    end
+  end
+
+  @doc """
+  Reviews created by `service_account`, most recently active first, as
+  summaries with counts (`Crit.Reviews.list_service_account_reviews_paginated/3`).
+  Only reviews in the scope's organization. Org admins only.
+
+  Options: `:page` (default 1), `:per_page` (default 15).
+  Returns `{:ok, {reviews, total_count}}` or `{:error, :unauthorized}`.
+  """
+  def list_reviews(%Scope{} = scope, %ServiceAccount{} = service_account, opts \\ []) do
+    with :ok <- check_org_admin(scope),
+         :ok <- check_belongs_to_org(scope, service_account) do
+      {:ok,
+       Crit.Reviews.list_service_account_reviews_paginated(
+         Scope.org_id(scope),
+         service_account.id,
+         opts
+       )}
+    end
+  end
+
+  defp check_has_webhook(%ServiceAccount{webhook_url: url}) when is_binary(url), do: :ok
+  defp check_has_webhook(_), do: {:error, :no_webhook}
+
   ## Tokens
 
   @doc """
@@ -109,6 +230,24 @@ defmodule Crit.ServiceAccounts do
         {:ok, token} -> {:ok, {plaintext, token}}
         {:error, changeset} -> {:error, changeset}
       end
+    end
+  end
+
+  @doc """
+  Every token of `service_account`, revoked and expired ones included, newest
+  first. Org admins of its org only.
+  """
+  def list_tokens(%Scope{} = scope, %ServiceAccount{} = service_account) do
+    with :ok <- check_org_admin(scope),
+         :ok <- check_belongs_to_org(scope, service_account) do
+      tokens =
+        from(t in ServiceAccountToken,
+          where: t.service_account_id == ^service_account.id,
+          order_by: [desc: t.inserted_at, desc: t.id]
+        )
+        |> Repo.all()
+
+      {:ok, tokens}
     end
   end
 

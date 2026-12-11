@@ -188,6 +188,8 @@ defmodule CritWeb.Router do
       ],
       session: {CritWeb.Live.SessionHelper, :user_session_opts, []} do
       live "/orgs/:org_slug/settings", Org.SettingsLive, :index
+      live "/orgs/:org_slug/service-accounts", Org.ServiceAccountsLive, :index
+      live "/orgs/:org_slug/service-accounts/:id", Org.ServiceAccountsLive, :show
     end
 
     post "/invites/:token/accept", OrgSessionController, :accept_invite

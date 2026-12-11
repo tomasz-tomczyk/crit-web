@@ -51,16 +51,34 @@ defmodule Crit.ServiceAccount do
     )
   end
 
-  # Shape check only. The SSRF guard (private ranges, DNS pinning) runs when
-  # the URL is saved and again on every delivery, in the webhooks context.
+  @doc """
+  Changeset for setting or clearing the webhook URL. A blank URL clears it.
+  The secret and `webhook_disabled_at` are set by the context.
+  """
+  def webhook_changeset(service_account, attrs) do
+    service_account
+    |> cast(attrs, [:webhook_url])
+    |> update_change(:webhook_url, &blank_to_nil/1)
+    |> validate_length(:webhook_url, max: @max_webhook_url_length)
+    |> validate_webhook_url()
+  end
+
+  defp blank_to_nil(nil), do: nil
+
+  defp blank_to_nil(url) do
+    case String.trim(url) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  # `Crit.Webhooks.validate_url/1` owns the rules (scheme today, the SSRF
+  # guard later), so every save path checks the same thing.
   defp validate_webhook_url(changeset) do
     validate_change(changeset, :webhook_url, fn :webhook_url, url ->
-      case URI.parse(url) do
-        %URI{scheme: scheme, host: host} when scheme in ["https", "http"] and is_binary(host) ->
-          if host == "", do: [webhook_url: "must be an http(s) URL"], else: []
-
-        _ ->
-          [webhook_url: "must be an http(s) URL"]
+      case Crit.Webhooks.validate_url(url) do
+        :ok -> []
+        {:error, message} -> [webhook_url: message]
       end
     end)
   end

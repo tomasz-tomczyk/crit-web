@@ -38,6 +38,14 @@
         >
           <.icon name="hero-users" class="size-3.5 opacity-50" /> Members
         </.link>
+        <.link
+          :if={@is_admin}
+          id="service-accounts-link"
+          navigate={~p"/orgs/#{@org.slug}/service-accounts"}
+          class="flex items-center gap-2.5 px-2.5 py-[7px] rounded-md text-[13px] font-medium text-(--crit-fg-secondary) hover:text-(--crit-fg-primary) hover:bg-(--crit-bg-card) transition-colors no-underline"
+        >
+          <.icon name="hero-cpu-chip" class="size-3.5 opacity-50" /> Service accounts
+        </.link>
         <a
           href="#danger-zone"
           class="flex items-center gap-2.5 px-2.5 py-[7px] rounded-md text-[13px] font-medium text-(--crit-red) hover:bg-(--crit-bg-card) transition-colors no-underline focus-visible:ring-2 focus-visible:ring-(--crit-brand)"
