@@ -1,13 +1,13 @@
 // Responses (GitHub-style PR reviews): the response history list in the
 // comments panel, the "Pending" badge on the viewer's draft comments, and the
 // submit buttons of a new-comment form. Shared by files mode
-// (document-renderer.js) and preview mode (preview-mode.js).
+// (document-renderer.js) and preview mode (preview-mode.js). The Finish
+// review control itself is the ResponseControl hook in review_live.html.heex.
 //
-// Markup and class names follow crit's web/crit-response.js
-// (buildHistoryItem / renderHistory). crit-web drops `.crit-response-origin`:
-// it shows its own responses.
+// Markup and class names follow crit's web/crit-response.js. crit-web drops
+// `.crit-response-origin` ("via web"): it shows its own responses.
 
-import { buildBotLabel, isBotAuthor } from "./author-badge.js"
+import { botDisplayName, isBotAuthor, withBotLabel } from "./author-badge.js"
 import { formatTime } from "./format-time.js"
 
 const STATES = {
@@ -22,13 +22,10 @@ export function stateLabel(state) {
   return s ? s.label : String(state || '')
 }
 
-// The one-line history text: "Ana approved round 3".
-export function describeResponse(r) {
-  const s = STATES[r && r.state]
-  const who = (r && r.author) || 'Reviewer'
-  const verb = s ? s.verb : 'responded'
-  const round = r && r.review_round >= 1 ? ' round ' + r.review_round : ''
-  return who + ' ' + verb + round
+// The history verb: "approved", "requested changes", "commented".
+export function responseVerb(state) {
+  const s = STATES[state]
+  return s ? s.verb : 'responded'
 }
 
 // Responses arrive oldest first; a reverse keeps ties stable.
@@ -63,26 +60,66 @@ export function hasPendingComments(comments) {
 
 // ---- History list -----------------------------------------------------------
 
+const SVG_NS = 'http://www.w3.org/2000/svg'
+
+function svgEl(tag, attrs) {
+  const el = document.createElementNS(SVG_NS, tag)
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v)
+  return el
+}
+
+// The verdict icon (same SVG as the dialog rows). Its colour comes from the
+// parent's `--crit-response-verdict`.
+export function buildVerdictIcon(state) {
+  const svg = svgEl('svg', { class: 'crit-response-icon', viewBox: '0 0 16 16', width: '16', height: '16', 'aria-hidden': 'true' })
+  if (state === 'approved' || state === 'changes_requested') {
+    svg.appendChild(svgEl('circle', { cx: '8', cy: '8', r: '7', fill: 'currentColor' }))
+    const d = state === 'approved' ? 'M5 8.3l2 2 4-4.4' : 'M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8'
+    const ink = { class: 'crit-response-icon-ink', d, fill: 'none', 'stroke-width': '1.7', 'stroke-linecap': 'round' }
+    if (state === 'approved') ink['stroke-linejoin'] = 'round'
+    svg.appendChild(svgEl('path', ink))
+  } else {
+    svg.appendChild(svgEl('path', {
+      d: 'M3 2.75h10A1.25 1.25 0 0 1 14.25 4v6.5A1.25 1.25 0 0 1 13 11.75H7.5L4.5 14v-2.25H3A1.25 1.25 0 0 1 1.75 10.5V4A1.25 1.25 0 0 1 3 2.75z',
+      fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linejoin': 'round',
+    }))
+  }
+  return svg
+}
+
+// The author of a history entry: the name, plus the bot label for a
+// service account (name without "[bot]", full name in the title).
+function buildHistoryAuthor(r) {
+  const login = (r && r.author) || 'Reviewer'
+  const name = document.createElement('span')
+  name.className = 'crit-author-name'
+  name.textContent = isBotAuthor(r) ? botDisplayName(login) : login
+  return withBotLabel(name, r, login)
+}
+
+// Icon, then "<author> <verb> round N <time>", then the summary.
 export function buildHistoryItem(r) {
   const state = r.state || 'unknown'
   const li = document.createElement('li')
   li.className = 'crit-response-item crit-response-item--' + state
   li.dataset.responseId = r.id || ''
+  li.appendChild(buildVerdictIcon(state))
 
-  const head = document.createElement('div')
-  head.className = 'crit-response-item-head'
+  // Parts are separated by a space text node, so the head reads "Ana
+  // approved round 3" for screen readers and textContent (flex ignores it).
+  const parts = [buildHistoryAuthor(r)]
 
-  const badge = document.createElement('span')
-  badge.className = 'crit-response-state-badge crit-response-state-badge--' + state
-  badge.textContent = stateLabel(r.state)
-  head.appendChild(badge)
+  const verb = document.createElement('span')
+  verb.className = 'crit-response-verb crit-response-verb--' + state
+  verb.textContent = responseVerb(state)
+  parts.push(verb)
 
-  const text = document.createElement('span')
-  text.className = 'crit-response-item-text'
-  text.textContent = describeResponse(r)
-  head.appendChild(text)
-
-  if (isBotAuthor(r)) head.appendChild(buildBotLabel())
+  if (r.review_round >= 1) {
+    const round = document.createElement('span')
+    round.className = 'crit-response-round'
+    round.textContent = 'round ' + r.review_round
+    parts.push(round)
+  }
 
   if (r.submitted_at) {
     const time = document.createElement('time')
@@ -91,8 +128,15 @@ export function buildHistoryItem(r) {
     const d = new Date(r.submitted_at)
     time.title = isNaN(d.getTime()) ? r.submitted_at : d.toLocaleString()
     time.textContent = formatTime(r.submitted_at)
-    head.appendChild(time)
+    parts.push(time)
   }
+
+  const head = document.createElement('p')
+  head.className = 'crit-response-item-head'
+  parts.forEach((part, i) => {
+    if (i > 0) head.appendChild(document.createTextNode(' '))
+    head.appendChild(part)
+  })
   li.appendChild(head)
 
   if (r.body) {
@@ -130,12 +174,17 @@ export function buildHistorySection() {
 }
 
 // Fills the section newest first and hides it while there are no responses.
-export function renderHistory(section, responses) {
+// `newId` marks a response that just arrived, so it slides in.
+export function renderHistory(section, responses, newId) {
   if (!section) return
   const list = section.querySelector('.crit-response-list')
   if (!list) return
   const ordered = newestFirst(responses)
-  list.replaceChildren(...ordered.map(buildHistoryItem))
+  list.replaceChildren(...ordered.map(r => {
+    const li = buildHistoryItem(r)
+    if (newId != null && String(r.id) === String(newId)) li.classList.add('is-new')
+    return li
+  }))
   section.hidden = ordered.length === 0
   const count = section.querySelector('.crit-response-history-count')
   if (count) count.textContent = String(ordered.length)
@@ -147,7 +196,7 @@ export function appendPendingBadge(container, comment) {
   if (!comment || comment.pending !== true) return
   const badge = document.createElement('span')
   badge.className = 'crit-pending-badge'
-  badge.title = 'Only you can see this until you submit your response'
+  badge.title = 'Only you can see this until you finish your review'
   badge.textContent = 'Pending'
   container.appendChild(badge)
 }

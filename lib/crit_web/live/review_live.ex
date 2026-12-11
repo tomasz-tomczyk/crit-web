@@ -349,23 +349,28 @@ defmodule CritWeb.ReviewLive do
   end
 
   @impl true
+  # From the Finish review control's hook (main half or dialog). The hook
+  # checks "something to send" first; this repeats it for the page.
   def handle_event("submit_response", params, socket) do
-    %{review: review, current_scope: scope} = socket.assigns
+    %{review: review, current_scope: scope, draft_count: draft_count} = socket.assigns
+    state = params["state"]
+    body = params["body"]
 
-    case Reviews.submit_response(scope, review, %{
-           "state" => params["state"],
-           "body" => params["body"]
-         }) do
-      # The response_submitted broadcast updates this page like any other.
-      {:ok, _response} ->
-        {:noreply,
-         socket
-         |> assign(:draft_count, 0)
-         |> push_event("response_dialog_close", %{})
-         |> put_flash(:info, "Response submitted.")}
+    if nothing_to_send?(state, body, draft_count) do
+      {:reply, %{ok: false, code: "nothing_to_send"}, socket}
+    else
+      case Reviews.submit_response(scope, review, %{"state" => state, "body" => body}) do
+        # The response_submitted broadcast updates this page like any other.
+        # The hook reads `message` into the page's status region (no toast:
+        # it would cover the control).
+        {:ok, response} ->
+          message = "Review finished: #{response_state_label(response.state)}."
+          {:reply, %{ok: true, message: message}, assign(socket, :draft_count, 0)}
 
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, response_error_message(reason))}
+        {:error, reason} ->
+          message = response_error_message(reason)
+          {:reply, %{ok: false, error: message}, put_flash(socket, :error, message)}
+      end
     end
   end
 
@@ -679,7 +684,15 @@ defmodule CritWeb.ReviewLive do
   defp create_comment_for_mode(_mode, scope, review, attrs, opts),
     do: Reviews.create_comment(scope, review, attrs, opts)
 
-  defp response_error_message(:cannot_respond), do: "Sign in to submit a response."
+  # Approve can always be sent; Comment and Request changes need a draft or
+  # a summary.
+  defp nothing_to_send?("approved", _body, _draft_count), do: false
+  defp nothing_to_send?(_state, _body, draft_count) when draft_count > 0, do: false
+
+  defp nothing_to_send?(_state, body, _draft_count),
+    do: not is_binary(body) or String.trim(body) == ""
+
+  defp response_error_message(:cannot_respond), do: "Sign in to finish a review."
 
   defp response_error_message(:state_not_allowed),
     do: "You can only comment on your own review."
@@ -740,11 +753,78 @@ defmodule CritWeb.ReviewLive do
   def response_state_label(:changes_requested), do: "Request changes"
 
   @doc false
-  def response_state_hint(:commented), do: "Submit general feedback without explicit approval."
-  def response_state_hint(:approved), do: "Give your approval."
+  def response_state_hint(:approved), do: "Ready to go"
+  def response_state_hint(:changes_requested), do: "Must be fixed first"
+  def response_state_hint(:commented), do: "Feedback, no verdict"
 
-  def response_state_hint(:changes_requested),
-    do: "Feedback that must be addressed before approval."
+  @doc false
+  # The review's creator may only comment (allowed_response_states/2).
+  def response_creator?(states), do: states == [:commented]
+
+  @doc """
+  The verdict the Finish review main button sends and the dialog preselects:
+  the creator always Comment, nothing pending Approve, else Comment. Request
+  changes is never the default.
+  """
+  def default_response_state(states, draft_count) do
+    cond do
+      response_creator?(states) -> :commented
+      draft_count == 0 -> :approved
+      true -> :commented
+    end
+  end
+
+  @doc false
+  def pending_sr_text(1), do: ", 1 pending comment"
+  def pending_sr_text(n), do: ", #{n} pending comments"
+
+  @doc false
+  attr :state, :atom, required: true
+
+  def response_icon(%{state: :approved} = assigns) do
+    ~H"""
+    <svg class="crit-response-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+      <circle cx="8" cy="8" r="7" fill="currentColor" />
+      <path
+        class="crit-response-icon-ink"
+        d="M5 8.3l2 2 4-4.4"
+        fill="none"
+        stroke-width="1.7"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+    """
+  end
+
+  def response_icon(%{state: :changes_requested} = assigns) do
+    ~H"""
+    <svg class="crit-response-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+      <circle cx="8" cy="8" r="7" fill="currentColor" />
+      <path
+        class="crit-response-icon-ink"
+        d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8"
+        fill="none"
+        stroke-width="1.7"
+        stroke-linecap="round"
+      />
+    </svg>
+    """
+  end
+
+  def response_icon(%{state: :commented} = assigns) do
+    ~H"""
+    <svg class="crit-response-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+      <path
+        d="M3 2.75h10A1.25 1.25 0 0 1 14.25 4v6.5A1.25 1.25 0 0 1 13 11.75H7.5L4.5 14v-2.25H3A1.25 1.25 0 0 1 1.75 10.5V4A1.25 1.25 0 0 1 3 2.75z"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linejoin="round"
+      />
+    </svg>
+    """
+  end
 
   @doc false
   def comment_policy_icon(:open), do: "hero-chat-bubble-left-right"
