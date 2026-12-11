@@ -3,7 +3,7 @@ import { type Page, type APIRequestContext, type Locator, expect } from "@playwr
 // 127.0.0.1, not "localhost": macOS resolves localhost to IPv6 ::1 first, but
 // the Phoenix/Bandit test server binds IPv4 only, so API calls to localhost get
 // ECONNREFUSED. 127.0.0.1 works on macOS and CI (Linux) alike.
-const BASE_URL = `http://127.0.0.1:${process.env.CRIT_WEB_TEST_PORT || "4003"}`;
+export const BASE_URL = `http://127.0.0.1:${process.env.CRIT_WEB_TEST_PORT || "4003"}`;
 
 /**
  * Create a review via the API and return { token, url, deleteToken }.
@@ -494,4 +494,317 @@ export async function addCommentViaUI(
   } else {
     await waitForCommentCard(page, body);
   }
+}
+
+// ---- Users, orgs, service accounts (dev/test seed endpoints) ---------------
+//
+// Shapes are documented in CLAUDE.md ("Test/dev seeding") and exercised by
+// test/crit_web/controllers/seed_controller_test.exs.
+
+export interface SeededUser {
+  user_id: string;
+  name: string;
+  email: string;
+  /** A CLI bearer token (crit_...) for the user. */
+  token: string;
+}
+
+export interface SeededServiceAccount {
+  service_account_id: string;
+  name: string;
+  /** "<name>[bot]" */
+  display_name: string;
+  org_slug: string;
+  /** Plaintext crit_sa_ token. */
+  token: string;
+  token_id: string;
+  scopes: string[];
+  expires_at: string | null;
+  webhook_url: string | null;
+  webhook_secret: string | null;
+}
+
+export const ALL_SA_SCOPES = [
+  "reviews:read",
+  "reviews:write",
+  "reviews:delete",
+  "comments:read",
+  "comments:write",
+];
+
+/** Authorization header for a bearer token (user crit_ or service crit_sa_). */
+export function bearer(token: string) {
+  return { Authorization: `Bearer ${token}` };
+}
+
+/** A unique suffix for names and slugs, so reruns on a reused DB don't clash. */
+export function uniq(prefix: string) {
+  return `${prefix}-${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
+}
+
+export async function seedUser(request: APIRequestContext, name = "Test User"): Promise<SeededUser> {
+  const res = await request.post(`${BASE_URL}/api/test/seed-user`, { data: { name } });
+  expect(res.status()).toBe(200);
+  return res.json();
+}
+
+/** Creates an org with `adminUserId` as its admin. */
+export async function seedOrg(request: APIRequestContext, adminUserId: string, name = "Test Org") {
+  const res = await request.post(`${BASE_URL}/api/test/seed-org`, {
+    data: { user_id: adminUserId, name, slug: uniq("org") },
+  });
+  expect(res.status()).toBe(200);
+  return (await res.json()) as { id: string; name: string; slug: string };
+}
+
+export async function seedOrgMember(
+  request: APIRequestContext,
+  orgSlug: string,
+  userId: string,
+  role: "member" | "admin" = "member"
+) {
+  const res = await request.post(`${BASE_URL}/api/test/seed-org-member`, {
+    data: { org_slug: orgSlug, user_id: userId, role },
+  });
+  expect(res.status()).toBe(200);
+}
+
+/**
+ * Creates a service account (or, with serviceAccountId, another token for
+ * one) in an org. `expires`: days, "never", or an ISO date (past allowed).
+ */
+export async function seedServiceAccount(
+  request: APIRequestContext,
+  orgSlug: string,
+  opts: {
+    name?: string;
+    scopes?: string[];
+    expires?: number | string;
+    tokenName?: string;
+    webhookUrl?: string;
+    serviceAccountId?: string;
+  } = {}
+): Promise<SeededServiceAccount> {
+  const res = await request.post(`${BASE_URL}/api/test/seed-service-account`, {
+    data: {
+      org_slug: orgSlug,
+      name: opts.name ?? uniq("agent"),
+      scopes: opts.scopes,
+      expires: opts.expires,
+      token_name: opts.tokenName,
+      webhook_url: opts.webhookUrl,
+      service_account_id: opts.serviceAccountId,
+    },
+  });
+  expect(res.status(), await res.text()).toBe(200);
+  return res.json();
+}
+
+export async function expireToken(request: APIRequestContext, tokenId: string) {
+  const res = await request.post(`${BASE_URL}/api/test/seed-expire-token`, { data: { token_id: tokenId } });
+  expect(res.status()).toBe(200);
+}
+
+export async function revokeToken(request: APIRequestContext, tokenId: string) {
+  const res = await request.post(`${BASE_URL}/api/test/seed-revoke-token`, { data: { token_id: tokenId } });
+  expect(res.status()).toBe(200);
+}
+
+/** Logs the browser context in as a seeded user (session cookie). */
+export async function loginAs(page: Page, userId: string) {
+  const res = await page.request.get(`${BASE_URL}/test/login-as/${userId}`);
+  expect(res.status()).toBe(200);
+}
+
+/**
+ * Shares a review as a bearer caller (a user or a service account). `org`
+ * puts it in an org; a service account's review always lands in its org.
+ */
+export async function createReviewAs(
+  request: APIRequestContext,
+  token: string,
+  opts: {
+    files?: Array<{ path: string; content: string }>;
+    comments?: Array<Record<string, unknown>>;
+    org?: string;
+    visibility?: "organization" | "unlisted" | "public";
+  } = {}
+) {
+  const data: Record<string, unknown> = {
+    files: opts.files ?? [
+      { path: "plan.md", content: "# Plan\n\nStep one\nStep two\nStep three\n" },
+    ],
+    review_round: 0,
+  };
+  if (opts.comments) data.comments = opts.comments;
+  if (opts.org) data.org = opts.org;
+  if (opts.visibility) data.visibility = opts.visibility;
+
+  const res = await request.post(`${BASE_URL}/api/reviews`, { data, headers: bearer(token) });
+  expect(res.status(), await res.text()).toBe(201);
+  const body = await res.json();
+  return {
+    token: (body.url as string).split("/r/")[1],
+    url: body.url as string,
+    deleteToken: body.delete_token as string,
+  };
+}
+
+/** Shares new content for a review (bumps the round). */
+export async function updateReviewAs(
+  request: APIRequestContext,
+  token: string | null,
+  reviewToken: string,
+  deleteToken: string,
+  files: Array<{ path: string; content: string }>
+) {
+  const res = await request.put(`${BASE_URL}/api/reviews/${reviewToken}`, {
+    data: { delete_token: deleteToken, files },
+    headers: token ? bearer(token) : {},
+  });
+  expect(res.status(), await res.text()).toBe(200);
+}
+
+/**
+ * A remote reviewer (user or service account) acts on a review: writes
+ * `comments` as drafts, then submits a response that publishes them, unless
+ * `pending` is set.
+ */
+export async function seedResponse(
+  request: APIRequestContext,
+  reviewToken: string,
+  opts: {
+    userId?: string;
+    serviceAccountId?: string;
+    state?: "commented" | "approved" | "changes_requested";
+    body?: string;
+    comments?: Array<{ body: string; file?: string; start_line?: number; end_line?: number; scope?: string }>;
+    pending?: boolean;
+    reviewRound?: number;
+  }
+) {
+  const res = await request.post(`${BASE_URL}/api/reviews/${reviewToken}/seed-response`, {
+    data: {
+      user_id: opts.userId,
+      service_account_id: opts.serviceAccountId,
+      state: opts.state,
+      body: opts.body,
+      comments: opts.comments,
+      pending: opts.pending,
+      review_round: opts.reviewRound,
+    },
+  });
+  expect(res.status(), await res.text()).toBe(200);
+  return (await res.json()) as {
+    response: null | { id: string; state: string; review_round: number; author: string; comment_ids: string[] };
+    comments: Array<{ id: string; body: string; pending: boolean }>;
+  };
+}
+
+/** Opens the comments panel (where the response history lives). */
+export async function openCommentsPanel(page: Page) {
+  await page.locator("#comment-count").click();
+  const panel = page.locator(".comments-panel");
+  await expect(panel).toHaveClass(/comments-panel-open/);
+  return panel;
+}
+
+/**
+ * Finishes a review from the "Finish review" dialog (the caret half of the
+ * header control). `stateLabel`: "Comment", "Approve" or "Request changes".
+ */
+export async function submitResponseViaUI(
+  page: Page,
+  stateLabel: "Comment" | "Approve" | "Request changes",
+  summary = ""
+) {
+  await page.locator("#responseToggle").click();
+  const dialog = page.locator("#responseDialog");
+  await expect(dialog).toBeVisible();
+  if (summary) await dialog.locator("#responseSummary").fill(summary);
+  // The radios are visually hidden; the row is the click target.
+  const row = dialog.locator(".crit-response-state", { hasText: stateLabel });
+  await row.click();
+  await expect(row.locator("input")).toBeChecked();
+  await dialog.locator("#responseSubmit").click();
+  await expect(dialog).toBeHidden();
+}
+
+/** Checks one response history entry: author, verb and (optional) round. */
+export async function expectHistoryItem(
+  item: Locator,
+  { author, verb, round }: { author: string; verb: string; round?: string | null }
+) {
+  await expect(item.locator(".crit-author-name")).toHaveText(author);
+  await expect(item.locator(".crit-response-verb")).toHaveText(verb);
+  if (round === null) await expect(item.locator(".crit-response-round")).toHaveCount(0);
+  else if (round !== undefined) await expect(item.locator(".crit-response-round")).toHaveText(round);
+}
+
+// ---- Webhooks and notifications (dev/test seed endpoints) -------------------
+
+export interface WebhookDeliveryRow {
+  id: string;
+  event: string;
+  status: "pending" | "delivered" | "failed";
+  attempts: number;
+  last_status_code: number | null;
+  last_error: string | null;
+  delivered_at: string | null;
+  payload: Record<string, any>;
+}
+
+export async function webhookDeliveries(request: APIRequestContext, serviceAccountId: string) {
+  const res = await request.get(`${BASE_URL}/api/test/webhook-deliveries`, {
+    params: { service_account_id: serviceAccountId },
+  });
+  expect(res.status()).toBe(200);
+  return (await res.json()) as {
+    webhook_disabled_at: string | null;
+    webhook_failing_since: string | null;
+    deliveries: WebhookDeliveryRow[];
+  };
+}
+
+/** Makes scheduled and retryable webhook jobs due now (skips the backoff). */
+export async function runWebhookJobs(request: APIRequestContext) {
+  const res = await request.post(`${BASE_URL}/api/test/seed-run-webhook-jobs`);
+  expect(res.status()).toBe(200);
+  return ((await res.json()) as { jobs: number }).jobs;
+}
+
+export async function setWebhookFailingSince(request: APIRequestContext, serviceAccountId: string, daysAgo: number) {
+  const res = await request.post(`${BASE_URL}/api/test/seed-webhook-failing-since`, {
+    data: { service_account_id: serviceAccountId, days_ago: daysAgo },
+  });
+  expect(res.status()).toBe(200);
+}
+
+/** Sets the stub DNS answers of `host`: one list of IPs per lookup, the last repeats. */
+export async function setWebhookDns(request: APIRequestContext, host: string, lookups: string[][]) {
+  const res = await request.post(`${BASE_URL}/api/test/seed-webhook-dns`, { data: { host, lookups } });
+  expect(res.status()).toBe(200);
+}
+
+/** Server-wide WEBHOOK_ALLOW_PRIVATE_HOSTS. Returns the previous value; restore it. */
+export async function setAllowPrivateHosts(request: APIRequestContext, value: boolean) {
+  const res = await request.post(`${BASE_URL}/api/test/seed-webhook-config`, {
+    data: { allow_private_hosts: value },
+  });
+  expect(res.status()).toBe(200);
+  return ((await res.json()) as { previous: boolean }).previous;
+}
+
+/** Server-wide discussion notifications. Returns the previous value; restore it. */
+export async function setNotificationsEnabled(request: APIRequestContext, enabled: boolean) {
+  const res = await request.post(`${BASE_URL}/api/test/seed-notifications`, { data: { enabled } });
+  expect(res.status()).toBe(200);
+  return ((await res.json()) as { previous: boolean }).previous;
+}
+
+/** Notification batches recorded for a review, with their comment ids. */
+export async function reviewNotifications(request: APIRequestContext, reviewToken: string) {
+  const res = await request.get(`${BASE_URL}/api/reviews/${reviewToken}/test-notifications`);
+  expect(res.status()).toBe(200);
+  return (await res.json()) as Array<{ recipient_user_id: string; status: string; comment_ids: string[] }>;
 }

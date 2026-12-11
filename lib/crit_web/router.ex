@@ -328,6 +328,20 @@ defmodule CritWeb.Router do
       post "/reviews/:token/seed-resolve/:comment_id", ApiController, :seed_resolve
       post "/test/seed-user", ApiController, :seed_user
       post "/test/seed-org", ApiController, :seed_org
+
+      # Service accounts, responses and webhooks (CritWeb.SeedController).
+      post "/test/seed-org-member", SeedController, :org_member
+      post "/test/seed-service-account", SeedController, :service_account
+      post "/test/seed-expire-token", SeedController, :expire_token
+      post "/test/seed-revoke-token", SeedController, :revoke_token
+      post "/reviews/:token/seed-response", SeedController, :response
+      post "/test/seed-run-webhook-jobs", SeedController, :run_webhook_jobs
+      post "/test/seed-webhook-failing-since", SeedController, :webhook_failing_since
+      post "/test/seed-webhook-dns", SeedController, :webhook_dns
+      post "/test/seed-webhook-config", SeedController, :webhook_config
+      get "/test/webhook-deliveries", SeedController, :webhook_deliveries
+      post "/test/seed-notifications", SeedController, :notifications_enabled
+      get "/reviews/:token/test-notifications", SeedController, :review_notifications
     end
 
     # Test-only helper endpoints that require a real browser session (cookie).

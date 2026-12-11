@@ -90,12 +90,20 @@ config :crit, Crit.Mailer, adapter: Swoosh.Adapters.Test
 # ExUnit inserts jobs and runs them by hand. The e2e server runs only the
 # webhooks queue, so a test receiver gets the deliveries. (This merges into
 # config.exs's queue list, so the other queues are paused, not left out.)
+# The security e2e server shares the database but sets
+# E2E_WEBHOOKS_QUEUE=false: deliveries must run on the server that has the
+# webhook test settings (WEBHOOK_ALLOW_PRIVATE_HOSTS, the DNS stub).
 if e2e_mode? do
+  webhooks_queue =
+    if System.get_env("E2E_WEBHOOKS_QUEUE") == "false",
+      do: [limit: 5, paused: true],
+      else: 5
+
   config :crit, Oban,
     queues: [
       notifications: [limit: 1, paused: true],
       maintenance: [limit: 1, paused: true],
-      webhooks: 5
+      webhooks: webhooks_queue
     ],
     plugins: false
 else

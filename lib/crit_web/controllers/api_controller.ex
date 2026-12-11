@@ -598,8 +598,12 @@ defmodule CritWeb.ApiController do
 
     def seed_user(conn, params) do
       name = params["name"] || "Test User"
-      email = params["email"] || "test-#{System.unique_integer([:positive])}@example.com"
-      provider_uid = "test-#{System.unique_integer([:positive])}"
+      # Random, not System.unique_integer: that restarts with the server, and
+      # the e2e database outlives it, so a repeated email would return an
+      # older user.
+      suffix = Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
+      email = params["email"] || "test-#{suffix}@example.com"
+      provider_uid = "test-#{suffix}"
 
       {:ok, user} =
         Crit.Accounts.find_or_create_from_oauth("test", %{
@@ -617,7 +621,10 @@ defmodule CritWeb.ApiController do
     def seed_org(conn, params) do
       user_id = params["user_id"] || raise "user_id required"
       name = params["name"] || "Test Org"
-      slug = params["slug"] || "test-org-#{System.unique_integer([:positive])}"
+
+      slug =
+        params["slug"] ||
+          "test-org-#{:crypto.strong_rand_bytes(6) |> Base.encode16(case: :lower)}"
 
       user = Crit.Repo.get!(Crit.User, user_id)
       scope = Crit.Accounts.Scope.for_user(user)
@@ -754,12 +761,18 @@ defmodule CritWeb.ApiController do
   defp parse_review_type(_), do: "files"
 
   # Track invalid token lookups: 10 per 5 minutes per IP, then return 429.
+  # Off in E2E test mode, like the write limit: access-matrix specs expect
+  # many 404s from one IP.
   defp not_found(conn) do
     ip = conn.remote_ip |> :inet.ntoa() |> to_string()
 
-    case Crit.RateLimit.hit("invalid_token:#{ip}", :timer.minutes(5), 10) do
-      {:allow, _} -> conn |> put_status(404) |> json(%{error: "Not found"})
-      {:deny, _} -> conn |> put_status(429) |> json(%{error: "Too many requests"})
+    if System.get_env("E2E") == "true" do
+      conn |> put_status(404) |> json(%{error: "Not found"})
+    else
+      case Crit.RateLimit.hit("invalid_token:#{ip}", :timer.minutes(5), 10) do
+        {:allow, _} -> conn |> put_status(404) |> json(%{error: "Not found"})
+        {:deny, _} -> conn |> put_status(429) |> json(%{error: "Too many requests"})
+      end
     end
   end
 end
