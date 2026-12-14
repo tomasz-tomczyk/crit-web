@@ -443,6 +443,11 @@
       <p :for={paragraph <- @feature.why_this_matters}>
         {CritWeb.PageHTML.inline_code(paragraph)}
       </p>
+      <p :if={@slug == "share-reviews"}>
+        When a reviewer should be able to open the link without signing in, check it in a private
+        window or a <a href="https://cloudbrowser.tv/browser-sandbox" class="crit-link">fresh browser sandbox</a>.
+        Confirm that the expected file and inline comments load before sending the link.
+      </p>
     </div>
   </Site.section>
 
