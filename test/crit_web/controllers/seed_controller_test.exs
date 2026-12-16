@@ -234,7 +234,8 @@ defmodule CritWeb.SeedControllerTest do
                conn
                |> post_json("/api/reviews/#{org_review.token}/seed-response", %{
                  "service_account_id" => sa_id,
-                 "state" => "changes_requested"
+                 "state" => "changes_requested",
+                 "body" => "Summary"
                })
                |> json_response(200)
     end
@@ -246,6 +247,7 @@ defmodule CritWeb.SeedControllerTest do
                conn
                |> post_json("/api/reviews/#{review.token}/seed-response", %{
                  "user_id" => reviewer.id,
+                 "body" => "Summary",
                  "review_round" => 7
                })
                |> json_response(200)
