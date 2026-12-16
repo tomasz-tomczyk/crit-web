@@ -56,7 +56,10 @@ defmodule Crit.Webhooks.URLGuardTest do
     {"ff02::1", "IPv6 multicast"},
     {"::ffff:169.254.169.254", "IPv4-mapped metadata"},
     {"::ffff:0.0.0.0", "IPv4-mapped unspecified"},
-    {"64:ff9b::a9fe:a9fe", "NAT64 of the metadata address"}
+    {"64:ff9b::a9fe:a9fe", "NAT64 of the metadata address"},
+    {"64:ff9b:1::808:808", "local-use NAT64, whatever it embeds"},
+    {"::ffff:0:169.254.169.254", "IPv4-translated metadata"},
+    {"2001:0:1:2:3:4:5601:5601", "Teredo to the metadata address"}
   ]
 
   @private [
@@ -84,7 +87,10 @@ defmodule Crit.Webhooks.URLGuardTest do
     {"::ffff:10.1.2.3", "IPv4-mapped private"},
     {"::127.0.0.1", "IPv4-compatible loopback"},
     {"64:ff9b::808:808", "NAT64"},
-    {"2002:c000:0201::1", "6to4"}
+    {"2002:c000:0201::1", "6to4"},
+    {"::ffff:0:127.0.0.1", "IPv4-translated loopback"},
+    {"2001:0:4136:e378:8000:63bf:80ff:fffe", "Teredo to loopback"},
+    {"2001:0:4136:e378:8000:63bf:f7f7:f7f7", "Teredo to a public address"}
   ]
 
   @public ["93.184.216.34", "8.8.8.8", "172.32.0.1", "100.128.0.1", "2606:4700::1111"]

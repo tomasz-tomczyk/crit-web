@@ -19,8 +19,11 @@ defmodule Crit.Webhooks.URLGuard do
     * Refused addresses: loopback, private (RFC 1918), CGNAT, link-local,
       documentation and benchmark ranges, unspecified, multicast,
       reserved, broadcast; IPv6 loopback, ULA (`fc00::/7`), link-local,
-      multicast, documentation, NAT64 and 6to4; IPv4-mapped and
-      IPv4-compatible IPv6 are judged by their IPv4 address.
+      multicast, documentation, NAT64 (`64:ff9b::/96`), 6to4 and Teredo
+      (never public, refused when their IPv4 address is); local-use NAT64
+      (`64:ff9b:1::/48`) always. IPv4-mapped, IPv4-translated
+      (`::ffff:0:a.b.c.d`) and IPv4-compatible IPv6 are judged by their
+      IPv4 address.
     * `WEBHOOK_ALLOW_PRIVATE_HOSTS=true` (self-hosted, or a local test
       receiver) allows the private, loopback, CGNAT and link-local ranges.
       Cloud metadata addresses, unspecified, multicast and reserved
@@ -226,6 +229,9 @@ defmodule Crit.Webhooks.URLGuard do
   # IPv4-mapped (::ffff:a.b.c.d): judged by the IPv4 address.
   defp classify({0, 0, 0, 0, 0, 0xFFFF, hi, lo}), do: classify(embedded_v4(hi, lo))
 
+  # IPv4-translated (::ffff:0:a.b.c.d, SIIT): judged by the IPv4 address.
+  defp classify({0, 0, 0, 0, 0xFFFF, 0, hi, lo}), do: classify(embedded_v4(hi, lo))
+
   defp classify({0, 0, 0, 0, 0, 0, 0, 0}), do: :blocked
   defp classify({0, 0, 0, 0, 0, 0, 0, 1}), do: :private
 
@@ -236,6 +242,15 @@ defmodule Crit.Webhooks.URLGuard do
   # public, and refused outright when that address is.
   defp classify({0x64, 0xFF9B, 0, 0, 0, 0, hi, lo}), do: at_least_private(embedded_v4(hi, lo))
   defp classify({0x2002, hi, lo, _, _, _, _, _}), do: at_least_private(embedded_v4(hi, lo))
+
+  # Local-use NAT64 (64:ff9b:1::/48): where the IPv4 address sits depends
+  # on the network's prefix length, so it can't be checked. Refused.
+  defp classify({0x64, 0xFF9B, 1, _, _, _, _, _}), do: :blocked
+
+  # Teredo (2001::/32) tunnels to the client's IPv4 address, stored
+  # inverted in the last 32 bits.
+  defp classify({0x2001, 0, _, _, _, _, hi, lo}),
+    do: at_least_private(embedded_v4(bxor(hi, 0xFFFF), bxor(lo, 0xFFFF)))
 
   defp classify({_, _, _, _, _, _, _, _} = ip) do
     cond do
