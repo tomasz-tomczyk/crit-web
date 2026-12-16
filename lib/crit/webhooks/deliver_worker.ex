@@ -58,24 +58,53 @@ defmodule Crit.Webhooks.DeliverWorker do
     case Webhooks.get_pending_delivery(id) do
       # Deleted, already delivered, or failed when the webhook was disabled.
       nil -> :ok
-      delivery -> deliver(job, delivery)
+      delivery -> deliver_or_record(job, delivery)
     end
   end
 
+  # An exception on the last attempt would leave the row pending for good:
+  # record it as failed, then let Oban see the error.
+  defp deliver_or_record(job, delivery) do
+    deliver(job, delivery)
+  rescue
+    exception ->
+      if job.attempt >= job.max_attempts do
+        Webhooks.record_skipped(
+          delivery,
+          job.attempt,
+          "crashed: " <> Exception.message(exception)
+        )
+      end
+
+      reraise exception, __STACKTRACE__
+  end
+
   defp deliver(job, %WebhookDelivery{service_account: service_account} = delivery) do
-    with {:ok, url} <- webhook_url(service_account),
+    with :ok <- check_enabled(service_account, delivery),
+         {:ok, url} <- webhook_url(service_account),
          {:ok, secret} <- webhook_secret(service_account) do
       case URLGuard.check(url) do
         {:ok, target} -> post(job, delivery, target, secret)
         {:error, message} -> fail(job, delivery, %{last_error: "refused: URL #{message}"})
       end
     else
-      {:error, message} -> cancel(job, delivery, %{last_error: message})
+      {:skip, message} ->
+        {:ok, _} = Webhooks.record_skipped(delivery, job.attempt, message)
+        {:cancel, message}
+
+      {:error, message} ->
+        cancel(job, delivery, %{last_error: message})
     end
   end
 
+  # A disabled webhook sends nothing but test events (an admin checking the
+  # receiver before turning it back on).
+  defp check_enabled(%ServiceAccount{webhook_disabled_at: nil}, _delivery), do: :ok
+  defp check_enabled(_service_account, %WebhookDelivery{event: "ping"}), do: :ok
+  defp check_enabled(_service_account, _delivery), do: {:skip, "webhook disabled"}
+
   defp webhook_url(%ServiceAccount{webhook_url: url}) when is_binary(url), do: {:ok, url}
-  defp webhook_url(_), do: {:error, "no webhook URL"}
+  defp webhook_url(_), do: {:skip, "no webhook URL"}
 
   defp webhook_secret(%ServiceAccount{webhook_secret_encrypted: encrypted}) do
     case Webhooks.decrypt_secret(encrypted) do

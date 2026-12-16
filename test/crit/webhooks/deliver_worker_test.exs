@@ -9,6 +9,8 @@ defmodule Crit.Webhooks.DeliverWorkerTest do
   use Crit.DataCase, async: false
   use Oban.Testing, repo: Crit.Repo
 
+  import Ecto.Query
+
   import Crit.AccountsFixtures
   import Crit.OrganizationsFixtures
   import Crit.ServiceAccountsFixtures
@@ -52,6 +54,28 @@ defmodule Crit.Webhooks.DeliverWorkerTest do
   defp reload(%ServiceAccount{id: id}), do: Repo.get!(ServiceAccount, id)
 
   defp header(conn, name), do: Plug.Conn.get_req_header(conn, name)
+
+  # Makes `delivery` look like it failed an attempt `ago_seconds` ago.
+  defp failed_attempt_ago(%WebhookDelivery{id: id}, ago_seconds) do
+    at = DateTime.utc_now() |> DateTime.add(-ago_seconds) |> DateTime.truncate(:second)
+
+    from(d in WebhookDelivery, where: d.id == ^id)
+    |> Repo.update_all(set: [last_error: "HTTP 500", updated_at: at])
+  end
+
+  defp jobs_for(%WebhookDelivery{id: id}) do
+    worker = inspect(DeliverWorker)
+
+    Repo.all(
+      from j in Oban.Job,
+        where: j.worker == ^worker and fragment("?->>'delivery_id'", j.args) == ^id,
+        select: j.state
+    )
+  end
+
+  defp as_response_event(%WebhookDelivery{} = delivery) do
+    delivery |> Ecto.Changeset.change(event: "response.submitted") |> Repo.update!()
+  end
 
   describe "a successful delivery" do
     test "posts the stored payload, signed over timestamp.body", ctx do
@@ -200,6 +224,48 @@ defmodule Crit.Webhooks.DeliverWorkerTest do
     end
   end
 
+  describe "a disabled webhook" do
+    setup ctx do
+      ctx.sa
+      |> Ecto.Changeset.change(webhook_disabled_at: DateTime.utc_now(:second))
+      |> Repo.update!()
+
+      respond(200)
+      :ok
+    end
+
+    test "sends no response.submitted delivery and doesn't count it as a failure", ctx do
+      delivery = as_response_event(ctx.delivery)
+
+      assert {:cancel, "webhook disabled"} = run(delivery)
+      refute_received {:webhook_request, _conn, _body}
+      assert reload(delivery).status == :failed
+      assert reload(ctx.sa).webhook_failing_since == nil
+    end
+
+    test "still sends a test event", ctx do
+      assert :ok = run(ctx.delivery)
+      assert_received {:webhook_request, _conn, _body}
+    end
+  end
+
+  describe "a crash on the last attempt" do
+    test "marks the row failed", ctx do
+      Req.Test.stub(Crit.Webhooks, fn _conn -> raise "receiver stub crashed" end)
+
+      assert_raise RuntimeError, fn -> run(ctx.delivery, 8) end
+      assert reload(ctx.delivery).status == :failed
+      assert reload(ctx.delivery).last_error =~ "crashed"
+    end
+
+    test "on an earlier attempt leaves it pending for the retry", ctx do
+      Req.Test.stub(Crit.Webhooks, fn _conn -> raise "receiver stub crashed" end)
+
+      assert_raise RuntimeError, fn -> run(ctx.delivery, 3) end
+      assert reload(ctx.delivery).status == :pending
+    end
+  end
+
   describe "auto-disable" do
     test "the first failure starts the clock; nothing is disabled yet", ctx do
       respond(500)
@@ -219,6 +285,9 @@ defmodule Crit.Webhooks.DeliverWorkerTest do
       |> Ecto.Changeset.change(webhook_failing_since: four_days_ago)
       |> Repo.update!()
 
+      # The outage is still going: the last failure was an hour ago.
+      failed_attempt_ago(ctx.delivery, 3600)
+
       {:ok, other} = Webhooks.send_test_event(org_admin_scope(ctx.org), ctx.sa)
 
       respond(500)
@@ -227,11 +296,31 @@ defmodule Crit.Webhooks.DeliverWorkerTest do
       assert %DateTime{} = reload(ctx.sa).webhook_disabled_at
       assert reload(other).status == :failed
       assert reload(other).last_error == "webhook disabled"
+      # Its retry job is cancelled, so it can be redelivered at once.
+      assert jobs_for(other) == ["cancelled"]
 
       # Its job then does nothing.
       assert :ok = run(other)
       assert_received {:webhook_request, _conn, _body}
       refute_received {:webhook_request, _conn, _body}
+    end
+
+    test "a failure long after the previous one starts the clock again", ctx do
+      four_days_ago = DateTime.utc_now() |> DateTime.add(-4, :day) |> DateTime.truncate(:second)
+
+      ctx.sa
+      |> Ecto.Changeset.change(webhook_failing_since: four_days_ago)
+      |> Repo.update!()
+
+      # Deliveries worked for the last two days (no failure since).
+      failed_attempt_ago(ctx.delivery, 2 * 86_400)
+
+      respond(500)
+      run(ctx.delivery)
+
+      sa = reload(ctx.sa)
+      assert sa.webhook_disabled_at == nil
+      assert DateTime.diff(DateTime.utc_now(), sa.webhook_failing_since) < 60
     end
 
     test "failures within 3 days don't disable the webhook", ctx do

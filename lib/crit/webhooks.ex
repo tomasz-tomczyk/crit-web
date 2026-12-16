@@ -26,6 +26,11 @@ defmodule Crit.Webhooks do
   @response_event "response.submitted"
   @ping_event "ping"
   @disable_after_days 3
+  # Failures further apart than this are separate runs: the auto-disable
+  # clock starts again. One delivery's retries are at most ~14 h apart.
+  @failure_run_gap_seconds 24 * 3600
+  # Oban job states in which a delivery's job may still send.
+  @incomplete_job_states ~w(available scheduled executing retryable)
 
   def retention_days, do: @retention_days
   def disable_after_days, do: @disable_after_days
@@ -147,33 +152,72 @@ defmodule Crit.Webhooks do
   Sends a finished delivery again, with the same payload and
   `X-Crit-Delivery` id (so receivers that dedupe by id see the same event).
   Org admins only. Returns `{:ok, delivery}` or `{:error, reason}` where
-  reason is `:unauthorized`, `:not_found`, `:no_webhook` or `:in_progress`
-  (still pending: Oban is retrying it).
+  reason is `:unauthorized`, `:not_found`, `:no_webhook`, `:disabled` (a
+  `response.submitted` delivery while the webhook is off; a test event still
+  goes) or `:in_progress` (a job for it may still send, or another admin
+  just queued it).
+
+  A delivery left `pending` with no job that can still send it (its last
+  attempt timed out or crashed) can be redelivered.
   """
   def redeliver(%Scope{} = scope, %ServiceAccount{} = service_account, delivery_id) do
     with :ok <- check_admin(scope, service_account),
          :ok <- check_has_webhook(service_account),
-         {:ok, delivery} <- fetch_delivery(service_account, delivery_id) do
-      if delivery.status == :pending do
-        {:error, :in_progress}
-      else
-        Repo.transact(fn ->
-          with {:ok, delivery} <-
-                 delivery
-                 |> WebhookDelivery.attempt_changeset(%{
-                   status: :pending,
-                   attempts: 0,
-                   last_status_code: nil,
-                   last_error: nil,
-                   delivered_at: nil
-                 })
-                 |> Repo.update(),
-               {:ok, _job} <- Oban.insert(DeliverWorker.new(%{delivery_id: delivery.id})) do
-            {:ok, delivery}
-          end
-        end)
-      end
+         {:ok, delivery} <- fetch_delivery(service_account, delivery_id),
+         :ok <- check_enabled_for(service_account, delivery),
+         :ok <- check_not_in_flight(delivery) do
+      Repo.transact(fn ->
+        with :ok <- claim_for_redelivery(delivery),
+             {:ok, job} <- Oban.insert(DeliverWorker.new(%{delivery_id: delivery.id})),
+             :ok <- if(job.conflict?, do: {:error, :in_progress}, else: :ok) do
+          {:ok, Repo.get!(WebhookDelivery, delivery.id)}
+        end
+      end)
     end
+  end
+
+  defp check_enabled_for(%ServiceAccount{webhook_disabled_at: nil}, _delivery), do: :ok
+  defp check_enabled_for(_service_account, %WebhookDelivery{event: @ping_event}), do: :ok
+  defp check_enabled_for(_service_account, _delivery), do: {:error, :disabled}
+
+  defp check_not_in_flight(%WebhookDelivery{status: :pending, id: id}) do
+    if job_in_flight?(id), do: {:error, :in_progress}, else: :ok
+  end
+
+  defp check_not_in_flight(_delivery), do: :ok
+
+  defp job_in_flight?(delivery_id) do
+    Repo.exists?(from j in delivery_jobs([delivery_id]), where: j.state in @incomplete_job_states)
+  end
+
+  defp delivery_jobs(delivery_ids) do
+    worker = inspect(DeliverWorker)
+
+    from j in Oban.Job,
+      where: j.worker == ^worker and fragment("?->>'delivery_id'", j.args) in ^delivery_ids
+  end
+
+  # Flips the row back to pending only if nobody changed it since it was
+  # read, so two admins clicking Redeliver queue one send.
+  defp claim_for_redelivery(%WebhookDelivery{} = delivery) do
+    {count, _} =
+      from(d in WebhookDelivery,
+        where:
+          d.id == ^delivery.id and d.status == ^delivery.status and
+            d.updated_at == ^delivery.updated_at
+      )
+      |> Repo.update_all(
+        set: [
+          status: :pending,
+          attempts: 0,
+          last_status_code: nil,
+          last_error: nil,
+          delivered_at: nil,
+          updated_at: now()
+        ]
+      )
+
+    if count == 1, do: :ok, else: {:error, :in_progress}
   end
 
   defp fetch_delivery(service_account, delivery_id) do
@@ -294,30 +338,73 @@ defmodule Crit.Webhooks do
   its other pending deliveries are failed.
   """
   def record_failure(%WebhookDelivery{} = delivery, attempt, attrs, final?) do
-    {:ok, delivery} =
-      delivery
-      |> WebhookDelivery.attempt_changeset(
-        Map.merge(attrs, %{status: if(final?, do: :failed, else: :pending), attempts: attempt})
-      )
-      |> Repo.update()
+    # Read before this attempt is written: the previous failed attempt of
+    # any delivery of this account, this one included.
+    previous_failure_at = last_failure_at(delivery.service_account_id)
 
-    maybe_disable(delivery.service_account_id)
-    {:ok, delivery}
+    with {:ok, delivery} <- update_attempt(delivery, attempt, attrs, final?) do
+      maybe_disable(delivery.service_account_id, previous_failure_at)
+      {:ok, delivery}
+    end
   end
 
-  defp maybe_disable(service_account_id) do
+  @doc """
+  Marks a delivery failed without counting it against the webhook: it was
+  not sent because the webhook is off or has no URL.
+  """
+  def record_skipped(%WebhookDelivery{} = delivery, attempt, reason) do
+    update_attempt(delivery, attempt, %{last_error: reason}, true)
+  end
+
+  defp update_attempt(delivery, attempt, attrs, final?) do
+    delivery
+    |> WebhookDelivery.attempt_changeset(
+      Map.merge(attrs, %{status: if(final?, do: :failed, else: :pending), attempts: attempt})
+    )
+    |> Repo.update()
+  end
+
+  defp last_failure_at(service_account_id) do
+    Repo.one(
+      from d in WebhookDelivery,
+        where: d.service_account_id == ^service_account_id and not is_nil(d.last_error),
+        select: max(d.updated_at)
+    )
+  end
+
+  # Only a continuous run of failures turns the webhook off: a failure more
+  # than a day after the previous one starts the clock again, so one
+  # transient error long after an old outage doesn't disable it.
+  defp maybe_disable(service_account_id, previous_failure_at) do
     now = now()
 
-    {1, [failing_since]} =
-      from(sa in ServiceAccount,
-        where: sa.id == ^service_account_id,
-        select: sa.webhook_failing_since,
-        update: [set: [webhook_failing_since: coalesce(sa.webhook_failing_since, ^now)]]
-      )
-      |> Repo.update_all([])
+    restart? =
+      is_nil(previous_failure_at) or
+        DateTime.diff(now, previous_failure_at) > @failure_run_gap_seconds
 
-    if DateTime.diff(now, failing_since, :day) >= @disable_after_days do
-      disable(service_account_id, now)
+    query =
+      if restart?,
+        do:
+          from(sa in ServiceAccount,
+            where: sa.id == ^service_account_id,
+            select: sa.webhook_failing_since,
+            update: [set: [webhook_failing_since: ^now]]
+          ),
+        else:
+          from(sa in ServiceAccount,
+            where: sa.id == ^service_account_id,
+            select: sa.webhook_failing_since,
+            update: [set: [webhook_failing_since: coalesce(sa.webhook_failing_since, ^now)]]
+          )
+
+    case Repo.update_all(query, []) do
+      {1, [failing_since]} ->
+        if DateTime.diff(now, failing_since, :day) >= @disable_after_days,
+          do: disable(service_account_id, now)
+
+      # The service account is gone.
+      _ ->
+        :ok
     end
 
     :ok
@@ -336,15 +423,27 @@ defmodule Crit.Webhooks do
           "after #{@disable_after_days} days of failed deliveries"
       )
 
-      from(d in WebhookDelivery,
-        where: d.service_account_id == ^service_account_id and d.status == :pending
-      )
-      |> Repo.update_all(set: [status: :failed, last_error: "webhook disabled", updated_at: now])
+      {_, pending_ids} =
+        from(d in WebhookDelivery,
+          where: d.service_account_id == ^service_account_id and d.status == :pending,
+          select: d.id
+        )
+        |> Repo.update_all(
+          set: [status: :failed, last_error: "webhook disabled", updated_at: now]
+        )
+
+      # Their retries would otherwise wait hours and block a redeliver
+      # (the job is unique per delivery while it can still run).
+      if pending_ids != [] do
+        Oban.cancel_all_jobs(
+          from j in delivery_jobs(pending_ids), where: j.state in @incomplete_job_states
+        )
+      end
     end
   end
 
   defp check_admin(scope, %ServiceAccount{organization_id: org_id}) do
-    if Scope.org_admin?(scope) and org_id == Scope.org_id(scope),
+    if org_id == Scope.org_id(scope) and Crit.Organizations.admin_now?(scope),
       do: :ok,
       else: {:error, :unauthorized}
   end
@@ -377,6 +476,39 @@ defmodule Crit.Webhooks do
     else
       {:error, :unauthorized}
     end
+  end
+
+  @doc """
+  Fails deliveries stuck in `pending` for more than `hours` with no job
+  left that can send them (the last attempt timed out or the node went
+  down mid-send). Run daily by `Crit.Webhooks.CleanupWorker`, so every
+  delivery ends `delivered` or `failed`. Returns `{:ok, count}`.
+  """
+  def fail_stuck_deliveries(hours \\ 24) when is_integer(hours) and hours > 0 do
+    cutoff = DateTime.utc_now() |> DateTime.add(-hours, :hour) |> DateTime.truncate(:second)
+    worker = inspect(DeliverWorker)
+
+    live_job =
+      from j in Oban.Job,
+        where:
+          j.worker == ^worker and j.state in @incomplete_job_states and
+            fragment("?->>'delivery_id'", j.args) == type(parent_as(:delivery).id, :string)
+
+    {count, _} =
+      from(d in WebhookDelivery,
+        as: :delivery,
+        where: d.status == :pending and d.updated_at < ^cutoff,
+        where: not exists(live_job)
+      )
+      |> Repo.update_all(
+        set: [
+          status: :failed,
+          last_error: "no result: the last attempt did not finish",
+          updated_at: now()
+        ]
+      )
+
+    {:ok, count}
   end
 
   @doc """

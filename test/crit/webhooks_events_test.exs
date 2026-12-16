@@ -9,6 +9,7 @@ defmodule Crit.WebhooksEventsTest do
   use Oban.Testing, repo: Crit.Repo
 
   import Crit.AccountsFixtures
+  import Ecto.Query
   import Crit.OrganizationsFixtures
   import Crit.ServiceAccountsFixtures
 
@@ -66,7 +67,8 @@ defmodule Crit.WebhooksEventsTest do
     test "the service account's own responses are not sent back to it", ctx do
       {:ok, _} =
         Reviews.submit_response(service_account_scope(ctx.sa), ctx.review, %{
-          "state" => "commented"
+          "state" => "commented",
+          "body" => "Summary"
         })
 
       assert deliveries(ctx.sa) == []
@@ -122,7 +124,10 @@ defmodule Crit.WebhooksEventsTest do
   describe "outbox" do
     test "the delivery and its job roll back with the transaction", ctx do
       {:ok, response} =
-        Reviews.submit_response(ctx.reviewer, ctx.review, %{"state" => "commented"})
+        Reviews.submit_response(ctx.reviewer, ctx.review, %{
+          "state" => "commented",
+          "body" => "Summary"
+        })
 
       Repo.delete_all(WebhookDelivery)
       Repo.delete_all(Oban.Job)
@@ -149,7 +154,10 @@ defmodule Crit.WebhooksEventsTest do
   describe "payload" do
     test "response.submitted has the documented shape", ctx do
       {:ok, response} =
-        Reviews.submit_response(ctx.reviewer, ctx.review, %{"state" => "changes_requested"})
+        Reviews.submit_response(ctx.reviewer, ctx.review, %{
+          "state" => "changes_requested",
+          "body" => "Summary"
+        })
 
       [delivery] = deliveries(ctx.sa)
       base = CritWeb.Endpoint.url()
@@ -304,9 +312,89 @@ defmodule Crit.WebhooksEventsTest do
       assert {:ok, _} = Webhooks.redeliver(org_admin_scope(ctx.org), ctx.sa, ctx.delivery.id)
     end
 
-    test "refuses a delivery that is still pending", ctx do
+    test "refuses a pending delivery whose job can still send it", ctx do
+      Oban.insert!(DeliverWorker.new(%{delivery_id: ctx.delivery.id}))
+
       assert {:error, :in_progress} =
                Webhooks.redeliver(org_admin_scope(ctx.org), ctx.sa, ctx.delivery.id)
+    end
+
+    test "requeues a pending delivery with no job left (its last attempt never finished)",
+         ctx do
+      assert {:ok, delivery} =
+               Webhooks.redeliver(org_admin_scope(ctx.org), ctx.sa, ctx.delivery.id)
+
+      assert delivery.status == :pending
+      assert_enqueued(worker: DeliverWorker, args: %{delivery_id: delivery.id})
+    end
+
+    test "a second click while the first is queued is refused", ctx do
+      ctx.delivery |> Ecto.Changeset.change(status: :failed) |> Repo.update!()
+      scope = org_admin_scope(ctx.org)
+
+      assert {:ok, _} = Webhooks.redeliver(scope, ctx.sa, ctx.delivery.id)
+      assert {:error, :in_progress} = Webhooks.redeliver(scope, ctx.sa, ctx.delivery.id)
+      assert length(all_enqueued(worker: DeliverWorker)) == 1
+    end
+
+    test "refuses a response delivery while the webhook is disabled; a test event still goes",
+         ctx do
+      ctx.delivery |> Ecto.Changeset.change(status: :failed) |> Repo.update!()
+
+      sa =
+        ctx.sa
+        |> Ecto.Changeset.change(webhook_disabled_at: DateTime.utc_now(:second))
+        |> Repo.update!()
+
+      assert {:ok, _} = Webhooks.redeliver(org_admin_scope(ctx.org), sa, ctx.delivery.id)
+
+      Repo.delete_all(Oban.Job)
+
+      ctx.delivery
+      |> Ecto.Changeset.change(status: :failed, event: "response.submitted")
+      |> Repo.update!()
+
+      assert {:error, :disabled} =
+               Webhooks.redeliver(org_admin_scope(ctx.org), sa, ctx.delivery.id)
+    end
+
+    test "a demoted admin can't redeliver", ctx do
+      ctx.delivery |> Ecto.Changeset.change(status: :failed) |> Repo.update!()
+      scope = org_admin_scope(ctx.org)
+
+      Repo.update_all(
+        from(m in Crit.Organizations.OrganizationMembership,
+          where: m.organization_id == ^ctx.org.id
+        ),
+        set: [role: :member]
+      )
+
+      assert {:error, :unauthorized} = Webhooks.redeliver(scope, ctx.sa, ctx.delivery.id)
+      assert {:error, :unauthorized} = Webhooks.send_test_event(scope, ctx.sa)
+    end
+  end
+
+  describe "fail_stuck_deliveries/1" do
+    setup ctx do
+      {:ok, delivery} = Webhooks.send_test_event(org_admin_scope(ctx.org), ctx.sa)
+      two_days_ago = DateTime.utc_now() |> DateTime.add(-2, :day) |> DateTime.truncate(:second)
+
+      from(d in WebhookDelivery, where: d.id == ^delivery.id)
+      |> Repo.update_all(set: [updated_at: two_days_ago])
+
+      %{delivery: delivery}
+    end
+
+    test "fails an old pending delivery with no job left", ctx do
+      Repo.delete_all(Oban.Job)
+
+      assert {:ok, 1} = Webhooks.fail_stuck_deliveries()
+      assert Repo.get!(WebhookDelivery, ctx.delivery.id).status == :failed
+    end
+
+    test "leaves one whose job will still run", ctx do
+      assert {:ok, 0} = Webhooks.fail_stuck_deliveries()
+      assert Repo.get!(WebhookDelivery, ctx.delivery.id).status == :pending
     end
 
     test "refuses another account's delivery and unknown ids", ctx do
