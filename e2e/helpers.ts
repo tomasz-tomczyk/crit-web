@@ -683,12 +683,15 @@ export async function seedResponse(
     reviewRound?: number;
   }
 ) {
+  // Comment and Request changes need a summary or a draft (else the server
+  // answers 422 nothing_to_send), so a bare one gets a default summary.
+  const needsBody = opts.state !== "approved" && !opts.body && !opts.comments?.length && !opts.pending;
   const res = await request.post(`${BASE_URL}/api/reviews/${reviewToken}/seed-response`, {
     data: {
       user_id: opts.userId,
       service_account_id: opts.serviceAccountId,
       state: opts.state,
-      body: opts.body,
+      body: needsBody ? "Seeded summary" : opts.body,
       comments: opts.comments,
       pending: opts.pending,
       review_round: opts.reviewRound,

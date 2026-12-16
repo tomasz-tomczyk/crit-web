@@ -28,6 +28,7 @@ import {
 // its duration (POST /api/test/seed-webhook-config) to check the hosted
 // behaviour, then on again for the self-host opt-out. Tests run serially
 // (workers: 1), so the server-wide switch can't leak into another test.
+// The describe-level serial mode keeps that true if workers go up.
 
 type Reply = { status: number; location?: string };
 type Recorded = { path: string; headers: IncomingHttpHeaders; body: string };
@@ -120,6 +121,9 @@ async function pollDelivery(
 }
 
 test.describe("webhooks", () => {
+  // One server-wide config switch and one receiver port: never in parallel.
+  test.describe.configure({ mode: "serial" });
+
   test("a submitted response sends a signed response.submitted delivery", async ({ page, request }) => {
     const { url, path } = receiver.url();
     const { admin, org, reviewer, sa, review } = await setup(request, url);
@@ -233,9 +237,13 @@ test.describe("webhooks", () => {
     const { url, path } = receiver.url([{ status: 500 }]);
     const { admin, org, reviewer, sa, review } = await setup(request, url);
 
-    // Failing for three days already (instead of waiting three days).
-    await setWebhookFailingSince(request, sa.service_account_id, 3);
+    // The first attempt fails. Then pretend the outage started three days
+    // ago (instead of waiting) and let the retry fail too: only a continuous
+    // run of failures turns the webhook off.
     await seedResponse(request, review.token, { userId: reviewer.user_id, state: "approved" });
+    await pollDelivery(request, sa.service_account_id, (d) => d.attempts >= 1);
+    await setWebhookFailingSince(request, sa.service_account_id, 3);
+    await runWebhookJobs(request);
 
     await expect
       .poll(async () => (await webhookDeliveries(request, sa.service_account_id)).webhook_disabled_at)

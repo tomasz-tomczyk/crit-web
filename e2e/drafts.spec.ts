@@ -65,11 +65,13 @@ test.describe("draft comments", () => {
       await expect(viewerPage.getByText("Secret draft")).toHaveCount(0);
 
       // API: only the author's own token sees the drafts.
-      const commentsAs = async (headers: Record<string, string>) =>
-        (await (await request.get(`${BASE_URL}/api/reviews/${review.token}/comments`, { headers })).json()) as any[];
+      // Drafts come back only with ?include_drafts=1, and only the author's.
+      const commentsAs = async (headers: Record<string, string>, query = "") =>
+        (await (await request.get(`${BASE_URL}/api/reviews/${review.token}/comments${query}`, { headers })).json()) as any[];
       expect((await commentsAs({})).map((c) => c.body)).toEqual(["Published meanwhile"]);
-      expect((await commentsAs(bearer(viewer.token))).map((c) => c.body)).toEqual(["Published meanwhile"]);
-      const own = await commentsAs(bearer(author.token));
+      expect((await commentsAs(bearer(viewer.token), "?include_drafts=1")).map((c) => c.body)).toEqual(["Published meanwhile"]);
+      expect((await commentsAs(bearer(author.token))).map((c) => c.body)).toEqual(["Published meanwhile"]);
+      const own = await commentsAs(bearer(author.token), "?include_drafts=1");
       expect(own.filter((c) => c.pending).map((c) => c.body).sort()).toEqual(["Secret draft one", "Secret draft two"]);
 
       // Exports, as the viewer and anonymously.
@@ -126,7 +128,7 @@ test.describe("draft comments", () => {
     ]);
 
     const own: any[] = await (
-      await request.get(`${BASE_URL}/api/reviews/${review.token}/comments`, { headers: bearer(author.token) })
+      await request.get(`${BASE_URL}/api/reviews/${review.token}/comments?include_drafts=1`, { headers: bearer(author.token) })
     ).json();
     const draft = own.find((c) => c.id === draftId);
     expect(draft).toMatchObject({ pending: true, body: "Draft on step two", start_line: 5 });
