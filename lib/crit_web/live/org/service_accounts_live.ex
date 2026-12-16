@@ -463,9 +463,24 @@ defmodule CritWeb.Org.ServiceAccountsLive do
 
     [
       count_noun(files, "file", "files") || "no files",
-      count_noun(comments, "comment", "comments") || "no comments"
+      count_noun(comments, "comment", "comments") || "no comments",
+      verdict(review)
     ]
     |> Enum.join(", ")
+  end
+
+  # "approved by Bob Okafor" and the like, from the newest response on the
+  # review's current round.
+  defp verdict(%{latest_response: nil}), do: "waiting for review"
+
+  defp verdict(%{latest_response: %{state: state, author_name: name}}) do
+    by = if is_binary(name) and name != "", do: " by #{name}", else: ""
+
+    case state do
+      :approved -> "approved" <> by
+      :changes_requested -> "changes requested" <> by
+      :commented -> "commented on" <> by
+    end
   end
 
   # Off, On or Disabled, for the pill next to the Webhook heading and the rail.

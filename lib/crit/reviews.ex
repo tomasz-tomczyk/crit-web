@@ -1863,6 +1863,11 @@ defmodule Crit.Reviews do
 
   The caller must have checked that the viewer is an admin of `org_id` and
   that the service account belongs to it (`Crit.ServiceAccounts.list_reviews/3`).
+
+  Each review also has `latest_response`: the newest response on its current
+  round, as `%{state: atom, author_name: string | nil}` (a service account's
+  name has no "[bot]"),
+  or nil when nobody has responded to this round yet. One query for the page.
   """
   def list_service_account_reviews_paginated(org_id, service_account_id, opts) do
     page = Keyword.get(opts, :page, 1)
@@ -1877,7 +1882,35 @@ defmodule Crit.Reviews do
       |> offset(^((page - 1) * per_page))
       |> Repo.all()
 
+    latest = latest_round_responses(Enum.map(reviews, & &1.id))
+    reviews = Enum.map(reviews, &Map.put(&1, :latest_response, Map.get(latest, &1.id)))
+
     {reviews, count_reviews(filter)}
+  end
+
+  # The newest response on each review's current round, keyed by review id.
+  defp latest_round_responses([]), do: %{}
+
+  defp latest_round_responses(review_ids) do
+    from(resp in ReviewResponse,
+      join: r in Review,
+      on: r.id == resp.review_id and resp.review_round == r.review_round,
+      left_join: u in User,
+      on: u.id == resp.user_id,
+      left_join: sa in ServiceAccount,
+      on: sa.id == resp.service_account_id,
+      where: resp.review_id in ^review_ids,
+      distinct: resp.review_id,
+      order_by: [asc: resp.review_id, desc: resp.submitted_at, desc: resp.inserted_at],
+      select:
+        {resp.review_id,
+         %{
+           state: resp.state,
+           author_name: coalesce(sa.name, u.name)
+         }}
+    )
+    |> Repo.all()
+    |> Map.new()
   end
 
   @doc """

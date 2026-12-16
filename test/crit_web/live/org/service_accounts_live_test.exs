@@ -633,6 +633,35 @@ defmodule CritWeb.Org.ServiceAccountsLiveTest do
     end
   end
 
+  describe "reviews it shared" do
+    test "each shows the newest verdict on its current round", %{conn: conn, org: org} do
+      sa = service_account_fixture(org)
+      sa_scope = service_account_scope(sa)
+      bob = oauth_user_fixture(%{name: "Bob Okafor"})
+      alice = oauth_user_fixture(%{name: "Alice Chen"})
+
+      {:ok, approved} = Reviews.create_review(sa_scope, @files, 0, [], [])
+      {:ok, changes} = Reviews.create_review(sa_scope, @files, 0, [], [])
+      {:ok, waiting} = Reviews.create_review(sa_scope, @files, 0, [], [])
+
+      {:ok, _} =
+        Reviews.submit_response(Scope.for_user(alice), approved, %{"state" => "commented"})
+
+      {:ok, _} = Reviews.submit_response(Scope.for_user(bob), approved, %{"state" => "approved"})
+
+      {:ok, _} =
+        Reviews.submit_response(Scope.for_user(alice), changes, %{
+          "state" => "changes_requested"
+        })
+
+      {:ok, view, _html} = live(conn, show_path(org, sa))
+
+      assert has_element?(view, "#sa-review-#{approved.id}", "approved by Bob Okafor")
+      assert has_element?(view, "#sa-review-#{changes.id}", "changes requested by Alice Chen")
+      assert has_element?(view, "#sa-review-#{waiting.id}", "waiting for review")
+    end
+  end
+
   describe "deleting a service account" do
     test "removes it and returns to the list", %{conn: conn, org: org} do
       sa = service_account_fixture(org, %{"name" => "old-bot"})
