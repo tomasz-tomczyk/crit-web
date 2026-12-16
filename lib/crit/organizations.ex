@@ -166,6 +166,23 @@ defmodule Crit.Organizations do
     get_membership_for_user(org.id, user.id)
   end
 
+  @doc """
+  True when the scope is an org admin and its membership is still an admin
+  row in the database. The scope's membership is loaded once, at LiveView
+  mount; use this for admin actions an open page can still send after the
+  user was demoted or removed.
+  """
+  @spec admin_now?(Scope.t()) :: boolean()
+  def admin_now?(%Scope{} = scope) do
+    Scope.org_admin?(scope) and
+      Repo.exists?(
+        from m in OrganizationMembership,
+          where:
+            m.organization_id == ^Scope.org_id(scope) and m.user_id == ^Scope.user_id(scope) and
+              m.role == :admin
+      )
+  end
+
   def get_membership_for_user(org_id, user_id) do
     case Repo.get_by(OrganizationMembership, organization_id: org_id, user_id: user_id) do
       nil -> {:error, :not_found}

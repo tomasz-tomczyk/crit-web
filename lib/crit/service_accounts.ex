@@ -10,7 +10,7 @@ defmodule Crit.ServiceAccounts do
   import Ecto.Query
 
   alias Crit.Accounts.Scope
-  alias Crit.Repo
+  alias Crit.{Organizations, Repo}
   alias Crit.{ServiceAccount, ServiceAccountToken}
 
   @token_prefix "crit_sa_"
@@ -236,8 +236,10 @@ defmodule Crit.ServiceAccounts do
 
   defp fetch_attr(attrs, key), do: Map.get(attrs, key, Map.get(attrs, Atom.to_string(key)))
 
+  # Re-reads the membership: a page opened while the user was an admin must
+  # not keep minting tokens after a demotion.
   defp check_org_admin(scope) do
-    if Scope.org_admin?(scope), do: :ok, else: {:error, :unauthorized}
+    if Organizations.admin_now?(scope), do: :ok, else: {:error, :unauthorized}
   end
 
   defp check_belongs_to_org(scope, %ServiceAccount{organization_id: org_id}) do

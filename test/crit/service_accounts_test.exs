@@ -233,4 +233,44 @@ defmodule Crit.ServiceAccountsTest do
       assert {:error, :unauthorized} = ServiceAccounts.list_for_org(org_scope(member, org))
     end
   end
+
+  describe "admin rights are read from the database" do
+    setup %{org: org} do
+      second_admin = oauth_user_fixture()
+      membership = membership_fixture(org, second_admin, :admin)
+      # The scope an open admin page holds: built while the user was admin.
+      stale_scope = org_scope(second_admin, org)
+      %{membership: membership, stale_scope: stale_scope, sa: service_account_fixture(org)}
+    end
+
+    test "a demoted admin's old scope can no longer create tokens", %{
+      membership: membership,
+      stale_scope: stale_scope,
+      sa: sa
+    } do
+      membership |> Ecto.Changeset.change(role: :member) |> Repo.update!()
+
+      assert {:error, :unauthorized} =
+               ServiceAccounts.create_token(stale_scope, sa, %{
+                 name: "late",
+                 scopes: all_token_scopes()
+               })
+
+      assert {:error, :unauthorized} = ServiceAccounts.create(stale_scope, %{"name" => "late"})
+    end
+
+    test "a removed admin's old scope can no longer create tokens", %{
+      membership: membership,
+      stale_scope: stale_scope,
+      sa: sa
+    } do
+      Repo.delete!(membership)
+
+      assert {:error, :unauthorized} =
+               ServiceAccounts.create_token(stale_scope, sa, %{
+                 name: "late",
+                 scopes: all_token_scopes()
+               })
+    end
+  end
 end
