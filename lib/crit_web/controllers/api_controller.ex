@@ -198,10 +198,14 @@ defmodule CritWeb.ApiController do
     end
   end
 
-  def comments_list(conn, %{"token" => token}) do
+  # Published comments only. `?include_drafts=1` adds the caller's own
+  # drafts (`pending: true`): released CLIs don't know drafts and would
+  # re-share them as published comments.
+  def comments_list(conn, %{"token" => token} = params) do
     scope = api_scope(conn)
+    reader = if params["include_drafts"] in ["1", "true"], do: scope, else: nil
 
-    with %{} = review <- Reviews.get_by_token(token, scope),
+    with %{} = review <- get_review_for(token, reader),
          :ok <- Reviews.check_org_access(review, scope) do
       json(conn, Enum.map(visible_comments(review), &Reviews.serialize_comment/1))
     else
@@ -250,6 +254,9 @@ defmodule CritWeb.ApiController do
   # replies), not visitor comments. The demo content is seeded with a known
   # set of comment IDs (config-driven so tests/dev can set their own); anything
   # outside that set is a visitor comment and gets hidden in the export.
+  defp get_review_for(token, nil), do: Reviews.get_by_token(token)
+  defp get_review_for(token, scope), do: Reviews.get_by_token(token, scope)
+
   defp visible_comments(review) do
     demo_token = Application.get_env(:crit, :demo_review_token)
 

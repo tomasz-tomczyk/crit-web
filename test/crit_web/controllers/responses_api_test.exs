@@ -71,14 +71,33 @@ defmodule CritWeb.ResponsesApiTest do
         assert hd(body)["pending"] == false
       end
 
-      own =
+      # Without include_drafts, the author gets published comments only:
+      # released CLIs would re-share a draft as a published comment.
+      plain =
         ctx.reviewer
         |> user_conn()
         |> get(~p"/api/reviews/#{ctx.review.token}/comments")
         |> json_response(200)
 
+      assert Enum.map(plain, & &1["body"]) == ["published"]
+
+      own =
+        ctx.reviewer
+        |> user_conn()
+        |> get(~p"/api/reviews/#{ctx.review.token}/comments?include_drafts=1")
+        |> json_response(200)
+
       assert own |> Enum.map(&{&1["body"], &1["pending"]}) |> Enum.sort() ==
                [{"ana's draft", true}, {"published", false}]
+
+      # Nobody else gets someone's drafts, include_drafts or not.
+      other =
+        ctx.owner
+        |> user_conn()
+        |> get(~p"/api/reviews/#{ctx.review.token}/comments?include_drafts=1")
+        |> json_response(200)
+
+      assert Enum.map(other, & &1["body"]) == ["published"]
     end
 
     test "exports leave drafts out", ctx do

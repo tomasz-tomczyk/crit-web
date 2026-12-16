@@ -162,7 +162,7 @@ Service-account tokens need a scope per action (in brackets); actions without on
 - `DELETE /reviews` — delete review (requires `delete_token`) [`reviews:delete`]. A service account's review also needs that service account's token.
 - `OPTIONS /reviews` — CORS preflight
 - `GET /reviews/:token/document` — review document content [`reviews:read`]
-- `GET /reviews/:token/comments` — review comments [`comments:read`]
+- `GET /reviews/:token/comments` — published review comments; `?include_drafts=1` adds the caller's own drafts (`pending: true`) [`comments:read`]
 - `GET /export/:token/review` [`reviews:read` + `comments:read`], `GET /export/:token/comments` [`comments:read`] — export
 - `GET /reviews/:token/responses` — the review's responses, oldest first, as a bare JSON array [`comments:read`]
 - `POST /reviews/:token/responses` — submit a response `{state, body}` and publish the caller's drafts; signed-in users and service accounts only, the creator only `commented`. `commented` and `changes_requested` need a `body` or a draft to publish, else 422 `{"error": "nothing_to_send"}`; drafts are not published while the review's comment policy refuses the caller (403) [`comments:write`]
