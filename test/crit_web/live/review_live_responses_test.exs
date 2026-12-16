@@ -4,7 +4,8 @@ defmodule CritWeb.ReviewLiveResponsesTest do
   author (page, PubSub), submit publishes them to everyone, "Add single
   comment", the response history, and the Finish review control.
   """
-  use CritWeb.ConnCase, async: true
+  # Sets :selfhosted, which other modules read: run alone.
+  use CritWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
   import Crit.AccountsFixtures
@@ -15,8 +16,15 @@ defmodule CritWeb.ReviewLiveResponsesTest do
   @files [%{"path" => "plan.md", "content" => "# Plan\n\nStep 1\nStep 2"}]
 
   setup do
+    previous = Application.fetch_env(:crit, :selfhosted)
     Application.put_env(:crit, :selfhosted, false)
-    on_exit(fn -> Application.delete_env(:crit, :selfhosted) end)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:crit, :selfhosted, value)
+        :error -> Application.delete_env(:crit, :selfhosted)
+      end
+    end)
 
     owner = oauth_user_fixture(%{name: "Owner"})
     ana = oauth_user_fixture(%{name: "Ana"})
@@ -182,7 +190,11 @@ defmodule CritWeb.ReviewLiveResponsesTest do
 
   test "the response history comes with the page, each state included", ctx do
     for state <- ~w(commented approved changes_requested) do
-      {:ok, _} = Reviews.submit_response(Scope.for_user(ctx.ana), ctx.review, %{"state" => state})
+      {:ok, _} =
+        Reviews.submit_response(Scope.for_user(ctx.ana), ctx.review, %{
+          "state" => state,
+          "body" => "Summary"
+        })
     end
 
     view = open(build_conn(), ctx.ben, ctx.review)
@@ -240,6 +252,88 @@ defmodule CritWeb.ReviewLiveResponsesTest do
     submit(view, "changes_requested", "")
     assert_reply view, %{ok: false, code: "nothing_to_send"}
     assert Reviews.list_responses(ctx.review) == []
+  end
+
+  test "a draft written in another tab can be sent from this one", ctx do
+    view = open(build_conn(), ctx.ana, ctx.review)
+
+    # This page counted 0 drafts when it opened.
+    {:ok, _} =
+      Reviews.create_comment(
+        Scope.for_user(ctx.ana),
+        ctx.review,
+        %{"start_line" => 3, "end_line" => 3, "body" => "from tab 2", "scope" => "line"},
+        file_path: "plan.md",
+        pending: true
+      )
+
+    submit(view, "commented", "")
+    assert_reply view, %{ok: true}
+    assert [%{state: :commented}] = Reviews.list_responses(ctx.review)
+  end
+
+  test "a failed submit answers with the error for the dialog", ctx do
+    ctx.review |> Ecto.Changeset.change(comment_policy: :disallowed) |> Crit.Repo.update!()
+
+    {:ok, _} =
+      Reviews.create_comment(
+        Scope.for_user(ctx.ana),
+        %{ctx.review | comment_policy: :logged_in_only},
+        %{"start_line" => 3, "end_line" => 3, "body" => "old draft", "scope" => "line"},
+        file_path: "plan.md",
+        pending: true
+      )
+
+    view = open(build_conn(), ctx.ana, ctx.review)
+    submit(view, "commented", "")
+    assert_reply view, %{ok: false, error: "Comments are turned off" <> _}
+  end
+
+  test "responses are rate limited per reader and review", ctx do
+    view = open(build_conn(), ctx.ana, ctx.review)
+
+    for _ <- 1..10 do
+      submit(view, "approved", "")
+      assert_reply view, %{ok: true}
+    end
+
+    submit(view, "approved", "")
+    assert_reply view, %{ok: false, error: "Too many responses" <> _}
+
+    add_comment(view, "one more", "single")
+    assert_reply view, %{ok: false, error: "Too many responses" <> _}
+
+    # Drafts don't send anything, so they aren't limited.
+    add_comment(view, "a draft", "pending")
+    assert_reply view, %{ok: true}
+
+    # Another reader has their own budget.
+    ben_view = open(build_conn(), ctx.ben, ctx.review)
+    submit(ben_view, "approved", "")
+    assert_reply ben_view, %{ok: true}
+  end
+
+  test "deleting someone else's draft is refused and keeps the counts", ctx do
+    {:ok, ana_draft} =
+      Reviews.create_comment(
+        Scope.for_user(ctx.ana),
+        ctx.review,
+        %{"start_line" => 3, "end_line" => 3, "body" => "private", "scope" => "line"},
+        file_path: "plan.md",
+        pending: true
+      )
+
+    ben_view = open(build_conn(), ctx.ben, ctx.review)
+    add_comment(ben_view, "ben's draft", "pending")
+    assert has_element?(ben_view, "#responsePendingCount", "1")
+
+    ben_view
+    |> element("#document-renderer")
+    |> render_hook("delete_comment", %{"id" => ana_draft.id})
+
+    assert_reply ben_view, %{ok: false}
+    assert has_element?(ben_view, "#responsePendingCount", "1")
+    assert Crit.Repo.get(Crit.Comment, ana_draft.id)
   end
 
   test "the review's creator can only comment", ctx do

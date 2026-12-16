@@ -349,7 +349,9 @@
                 this.toggle = q("[data-response-open]")
                 this.summary = q("textarea")
                 this.error = q(".crit-response-error")
+                this.emptyMessage = this.error.textContent.trim()
                 this.note = q(".crit-response-creator-note")
+                this.busyButtons = [q("[data-response-quick]"), q("[data-response-open]"), q('button[type="submit"]')]
 
                 const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent)
                 const mod = q(".crit-response-mod")
@@ -380,6 +382,19 @@
                 this.dialog.addEventListener("keydown", this.onKey)
                 this.selectDefault()
               },
+              // A reply lost to a dropped connection never arrives: let the
+              // reader send again once the page is back.
+              disconnected() { this.setBusy(false) },
+              reconnected() { this.setBusy(false) },
+              setBusy(on) {
+                this.busy = on
+                for (const b of this.busyButtons) {
+                  if (!b) continue
+                  b.disabled = on
+                  if (on) b.setAttribute("aria-busy", "true")
+                  else b.removeAttribute("aria-busy")
+                }
+              },
               destroyed() {
                 this.el.removeEventListener("click", this.onClick)
                 this.el.removeEventListener("change", this.onChange)
@@ -400,7 +415,8 @@
               hasSomethingToSend(state, body) {
                 return state === "approved" || this.pending() > 0 || body.trim() !== ""
               },
-              showError() {
+              showError(message) {
+                this.error.textContent = message || this.emptyMessage
                 this.error.hidden = false
                 this.summary.setAttribute("aria-invalid", "true")
                 this.summary.setAttribute("aria-describedby", this.error.id)
@@ -411,11 +427,11 @@
                 this.summary.removeAttribute("aria-invalid")
                 this.summary.removeAttribute("aria-describedby")
               },
-              open(withError) {
+              open(withError, message) {
                 if (!this.picked) this.selectDefault()
                 if (!this.dialog.open) this.dialog.showModal()
                 this.toggle.setAttribute("aria-expanded", "true")
-                if (withError) this.showError()
+                if (withError) this.showError(message)
                 else this.checked()?.focus()
               },
               quickFinish() {
@@ -433,11 +449,13 @@
                 this.send(state, body)
               },
               send(state, body) {
-                this.busy = true
+                this.setBusy(true)
                 this.pushEvent("submit_response", { state, body }, (reply) => {
-                  this.busy = false
+                  this.setBusy(false)
                   if (!reply || !reply.ok) {
+                    // Shown in the dialog: a flash would sit behind the modal.
                     if (reply && reply.code === "nothing_to_send") this.open(true)
+                    else this.open(true, (reply && reply.error) || "Could not submit the response.")
                     return
                   }
                   this.summary.value = ""
@@ -491,6 +509,7 @@
             id="finishBtn"
             data-response-quick
             aria-controls="responseDialog"
+            phx-mounted={JS.ignore_attributes(["disabled", "aria-busy"])}
             title={"Finish as #{response_state_label(default_response_state(@response_states, @draft_count))}"}
           >
             <span class="crit-response-button-label">Finish review</span>
@@ -510,6 +529,7 @@
             id="responseToggle"
             data-response-open
             aria-controls="responseDialog"
+            phx-mounted={JS.ignore_attributes(["disabled", "aria-busy"])}
             aria-haspopup="dialog"
             aria-expanded="false"
             aria-label="Choose a verdict"
@@ -636,6 +656,7 @@
                   type="submit"
                   class="btn btn-primary crit-response-submit"
                   id="responseSubmit"
+                  phx-mounted={JS.ignore_attributes(["disabled", "aria-busy"])}
                   aria-keyshortcuts="Meta+Enter Control+Enter"
                 >
                   Finish review

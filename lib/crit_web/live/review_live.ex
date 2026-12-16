@@ -311,7 +311,7 @@ defmodule CritWeb.ReviewLive do
 
     opts = [file_path: file_path, rendered_round: rendered_round(params["review_round"])]
 
-    case create_comment_for_mode(params["mode"], scope, review, attrs, opts) do
+    case create_comment_for_mode(params["mode"], scope, review, attrs, opts, socket) do
       # A draft goes to its author only. Every other reader learns about it
       # when the response is submitted.
       {:ok, %{pending: true} = comment} ->
@@ -338,6 +338,10 @@ defmodule CritWeb.ReviewLive do
         {:reply, %{ok: false, code: "stale_round", error: @stale_round_message},
          assign(socket, :newer_round?, true)}
 
+      {:error, :rate_limited} ->
+        message = response_error_message(:rate_limited)
+        {:reply, %{ok: false, error: message}, put_flash(socket, :error, message)}
+
       {:error, :cannot_respond} ->
         message = "Sign in to start a response."
         {:reply, %{ok: false, error: message}, put_flash(socket, :error, message)}
@@ -350,27 +354,27 @@ defmodule CritWeb.ReviewLive do
 
   @impl true
   # From the Finish review control's hook (main half or dialog). The hook
-  # checks "something to send" first; this repeats it for the page.
+  # checks "something to send" first; submit_response checks it again in its
+  # transaction, since this page's draft count can be stale.
   def handle_event("submit_response", params, socket) do
-    %{review: review, current_scope: scope, draft_count: draft_count} = socket.assigns
-    state = params["state"]
-    body = params["body"]
+    %{review: review, current_scope: scope} = socket.assigns
+    attrs = %{"state" => params["state"], "body" => params["body"]}
 
-    if nothing_to_send?(state, body, draft_count) do
-      {:reply, %{ok: false, code: "nothing_to_send"}, socket}
-    else
-      case Reviews.submit_response(scope, review, %{"state" => state, "body" => body}) do
-        # The response_submitted broadcast updates this page like any other.
-        # The hook reads `message` into the page's status region (no toast:
-        # it would cover the control).
-        {:ok, response} ->
-          message = "Review finished: #{response_state_label(response.state)}."
-          {:reply, %{ok: true, message: message}, assign(socket, :draft_count, 0)}
+    case with(:ok <- throttle_response(socket), do: Reviews.submit_response(scope, review, attrs)) do
+      # The response_submitted broadcast updates this page like any other.
+      # The hook reads `message` into the page's status region (no toast:
+      # it would cover the control).
+      {:ok, response} ->
+        message = "Review finished: #{response_state_label(response.state)}."
+        {:reply, %{ok: true, message: message}, assign(socket, :draft_count, 0)}
 
-        {:error, reason} ->
-          message = response_error_message(reason)
-          {:reply, %{ok: false, error: message}, put_flash(socket, :error, message)}
-      end
+      {:error, :nothing_to_send} ->
+        {:reply, %{ok: false, code: "nothing_to_send"},
+         assign(socket, :draft_count, Reviews.count_drafts(scope, review))}
+
+      # The hook shows the error in the dialog, which covers the flash.
+      {:error, reason} ->
+        {:reply, %{ok: false, error: response_error_message(reason)}, socket}
     end
   end
 
@@ -675,22 +679,30 @@ defmodule CritWeb.ReviewLive do
   # `mode` comes from the comment form: "pending" saves a draft, "single"
   # posts the comment as a one-comment `commented` response. Without it (the
   # form of a reader who can't respond) the comment is posted on its own.
-  defp create_comment_for_mode("pending", scope, review, attrs, opts),
+  defp create_comment_for_mode("pending", scope, review, attrs, opts, _socket),
     do: Reviews.create_comment(scope, review, attrs, Keyword.put(opts, :pending, true))
 
-  defp create_comment_for_mode("single", scope, review, attrs, opts),
-    do: Reviews.add_single_comment(scope, review, attrs, opts)
+  defp create_comment_for_mode("single", scope, review, attrs, opts, socket) do
+    with :ok <- throttle_response(socket),
+         do: Reviews.add_single_comment(scope, review, attrs, opts)
+  end
 
-  defp create_comment_for_mode(_mode, scope, review, attrs, opts),
+  defp create_comment_for_mode(_mode, scope, review, attrs, opts, _socket),
     do: Reviews.create_comment(scope, review, attrs, opts)
 
-  # Approve can always be sent; Comment and Request changes need a draft or
-  # a summary.
-  defp nothing_to_send?("approved", _body, _draft_count), do: false
-  defp nothing_to_send?(_state, _body, draft_count) when draft_count > 0, do: false
+  # Each response can send a webhook and notifications, so one reader may
+  # submit only so many per review per minute. Keyed on the user (only
+  # signed-in readers can respond).
+  @responses_per_minute 10
+  defp throttle_response(socket) do
+    %{review: review, current_scope: scope} = socket.assigns
+    key = "response:#{review.id}:#{Scope.user_id(scope)}"
 
-  defp nothing_to_send?(_state, body, _draft_count),
-    do: not is_binary(body) or String.trim(body) == ""
+    case Crit.RateLimit.hit(key, :timer.minutes(1), @responses_per_minute) do
+      {:allow, _} -> :ok
+      {:deny, _} -> {:error, :rate_limited}
+    end
+  end
 
   defp response_error_message(:cannot_respond), do: "Sign in to finish a review."
 
@@ -698,6 +710,16 @@ defmodule CritWeb.ReviewLive do
     do: "You can only comment on your own review."
 
   defp response_error_message(:invalid_state), do: "Pick Comment, Approve or Request changes."
+
+  defp response_error_message(:comments_disallowed),
+    do: "Comments are turned off on this review. Delete your drafts to finish."
+
+  defp response_error_message(:comments_require_login),
+    do: "Sign in to comment on this review."
+
+  defp response_error_message(:rate_limited),
+    do: "Too many responses in a short time. Wait a minute and try again."
+
   defp response_error_message(_), do: "Could not submit the response."
 
   defp filter_demo_comments(comments, false, _identity, _user_id), do: comments
