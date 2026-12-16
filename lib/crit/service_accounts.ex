@@ -96,12 +96,21 @@ defmodule Crit.ServiceAccounts do
 
   @doc """
   Deletes a service account, its tokens and its delivery log. Its reviews and
-  comments stay, with `service_account_id` cleared. Org admins only.
+  published comments stay, with `service_account_id` cleared. Its drafts are
+  deleted with it: without an author nobody could see, submit or remove
+  them. Org admins only.
   """
   def delete(%Scope{} = scope, %ServiceAccount{} = service_account) do
     with :ok <- check_org_admin(scope),
          :ok <- check_belongs_to_org(scope, service_account) do
-      Repo.delete(service_account)
+      Repo.transact(fn ->
+        Repo.delete_all(
+          from c in Crit.Comment,
+            where: c.service_account_id == ^service_account.id and c.pending
+        )
+
+        Repo.delete(service_account)
+      end)
     end
   end
 
