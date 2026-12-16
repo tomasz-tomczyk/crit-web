@@ -555,7 +555,41 @@ defmodule CritWeb.Org.ServiceAccountsLiveTest do
       |> render_submit()
 
       refute has_element?(view, "#webhook-disabled-banner")
-      assert has_element?(view, "#webhook-state[data-state=on]", "On")
+      assert has_element?(view, "#webhook-state[data-state=delivering]", "Delivering")
+    end
+
+    test "a webhook whose deliveries fail shows Failing", %{conn: conn, org: org} do
+      sa = service_account_fixture(org)
+
+      {:ok, sa, _} =
+        ServiceAccounts.update_webhook(org_admin_scope(org), sa, %{
+          "webhook_url" => "https://hooks.example.com"
+        })
+
+      sa
+      |> Ecto.Changeset.change(webhook_failing_since: ~U[2026-12-14 16:20:00Z])
+      |> Repo.update!()
+
+      {:ok, view, _html} = live(conn, show_path(org, sa))
+
+      assert has_element?(view, "#webhook-state[data-state=failing]", "Failing")
+      assert has_element?(view, "#fact-webhook", "Failing since Dec 14")
+    end
+
+    test "a delivered response says who answered", %{conn: conn, org: org} do
+      sa = service_account_fixture(org)
+
+      delivery =
+        %WebhookDelivery{service_account_id: sa.id}
+        |> WebhookDelivery.create_changeset(%{
+          event: "response.submitted",
+          payload: %{"response" => %{"state" => "approved", "author" => "Alice Chen"}}
+        })
+        |> Ecto.Changeset.change(status: :delivered, attempts: 1, last_status_code: 200)
+        |> Repo.insert!()
+
+      {:ok, view, _html} = live(conn, show_path(org, sa))
+      assert has_element?(view, "#delivery-#{delivery.id}", "Approved by Alice Chen")
     end
 
     test "the delivery log shows status, code and attempts", %{conn: conn, org: org} do
