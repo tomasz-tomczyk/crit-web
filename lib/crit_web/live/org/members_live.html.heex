@@ -85,16 +85,12 @@
             >
               Role
             </label>
-            <select
-              name={@invite_form[:role].name}
-              id={@invite_form[:role].id}
-              class="block w-full px-3 py-2.5 text-[14px] bg-(--crit-bg-page) border border-(--crit-border) rounded-md text-(--crit-fg-primary) focus:outline-none focus:border-(--crit-brand)"
-            >
+            <.native_select name={@invite_form[:role].name} id={@invite_form[:role].id}>
               <option value="member" selected={@invite_form[:role].value in [nil, "", "member"]}>
                 Member
               </option>
               <option value="admin" selected={@invite_form[:role].value == "admin"}>Admin</option>
-            </select>
+            </.native_select>
           </div>
           <div class="max-sm:pt-0">
             <label class="block font-mono text-[11px] uppercase tracking-[0.08em] text-transparent mb-1.5 max-sm:hidden">
@@ -216,13 +212,10 @@
                   <%= if @is_admin and member.user.id != @current_user_id do %>
                     <form phx-change="change_role" class="inline-flex">
                       <input type="hidden" name="user_id" value={member.user.id} />
-                      <select
-                        name="role"
-                        class="w-[100px] px-2 py-1 text-[12px] bg-(--crit-bg-card) border border-(--crit-border) rounded text-(--crit-fg-primary) focus:outline-none focus:border-(--crit-brand)"
-                      >
+                      <.native_select name="role" size="sm" class="w-28">
                         <option value="admin" selected={member.role == :admin}>Admin</option>
                         <option value="member" selected={member.role == :member}>Member</option>
-                      </select>
+                      </.native_select>
                     </form>
                   <% else %>
                     <span class={[
