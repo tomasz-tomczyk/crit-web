@@ -18,6 +18,10 @@ defmodule CritWeb.Org.ServiceAccountsLive do
   alias CritWeb.Org.ServiceAccountAccess, as: Access
 
   @reviews_per_page 20
+  # Events that act on the account shown on the :show page. A crafted one
+  # sent while the index is open has no account to act on.
+  @show_events ~w(delete_service_account validate_webhook save_webhook rotate_webhook_secret
+                  validate_token create_token toggle_token_form revoke_token reviews_page)
   @expiry_presets ~w(30 90 180 365)
 
   @impl true
@@ -35,6 +39,7 @@ defmodule CritWeb.Org.ServiceAccountsLive do
       |> assign(:reviews_levels, Access.reviews_levels())
       |> assign(:comments_levels, Access.comments_levels())
       |> assign(:expiring_soon_days, ServiceAccounts.expiring_soon_days())
+      |> assign(:service_account, nil)
       |> assign(:token_reveal, nil)
       |> assign(:secret_reveal, nil)
       # Stable row ids for browser tests.
@@ -90,9 +95,13 @@ defmodule CritWeb.Org.ServiceAccountsLive do
     end
   end
 
+  @impl true
+  def handle_event(event, _params, %{assigns: %{service_account: nil}} = socket)
+      when event in @show_events,
+      do: {:noreply, socket}
+
   ## Index events
 
-  @impl true
   def handle_event("validate_service_account", %{"service_account" => params}, socket) do
     form =
       %ServiceAccount{}
@@ -247,10 +256,10 @@ defmodule CritWeb.Org.ServiceAccountsLive do
   end
 
   def handle_event("revoke_token", %{"id" => id}, socket) do
-    sa_id = socket.assigns.service_account.id
+    scope = socket.assigns.current_scope
 
-    case ServiceAccounts.revoke_token(socket.assigns.current_scope, id) do
-      {:ok, %{service_account_id: ^sa_id}} ->
+    case ServiceAccounts.revoke_token(scope, socket.assigns.service_account, id) do
+      {:ok, _token} ->
         {:noreply,
          socket
          |> assign(:now, now())

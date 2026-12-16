@@ -462,6 +462,35 @@ defmodule CritWeb.Org.ServiceAccountsLiveTest do
     end
   end
 
+  describe "crafted events" do
+    test "revoking another account's token leaves it working", %{conn: conn, org: org} do
+      sa = service_account_fixture(org)
+      other = service_account_fixture(org)
+      {plaintext, token} = service_account_token_fixture(other)
+      {:ok, view, _html} = live(conn, show_path(org, sa))
+
+      render_click(view, "revoke_token", %{"id" => token.id})
+
+      assert Process.alive?(view.pid)
+      assert {:ok, _} = ServiceAccounts.verify_token(plaintext)
+    end
+
+    test "show-page events on the index do nothing", %{conn: conn, org: org} do
+      sa = service_account_fixture(org)
+      {:ok, view, _html} = live(conn, index_path(org))
+
+      for event <- ~w(delete_service_account rotate_webhook_secret toggle_token_form) do
+        render_click(view, event, %{})
+      end
+
+      render_click(view, "revoke_token", %{"id" => Ecto.UUID.generate()})
+      render_click(view, "reviews_page", %{"page" => "2"})
+
+      assert Process.alive?(view.pid)
+      assert Repo.get(ServiceAccount, sa.id)
+    end
+  end
+
   describe "webhook" do
     test "saving a URL shows the secret once; it can be rotated", %{conn: conn, org: org} do
       sa = service_account_fixture(org)
