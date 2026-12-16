@@ -320,7 +320,7 @@ defmodule CritWeb.ApiControllerTest do
       assert body["review_round"] == 1
       assert body["visibility"] == "unlisted"
       assert body["share_url"] =~ review.token
-      assert body["delete_token"] == review.delete_token
+      refute Map.has_key?(body, "delete_token")
       assert body["updated_at"]
 
       # Comment shape uses "author" not "author_display_name"
@@ -422,7 +422,7 @@ defmodule CritWeb.ApiControllerTest do
       # Top-level fields present
       assert result["review_round"]
       assert result["share_url"] =~ token
-      assert result["delete_token"]
+      refute Map.has_key?(result, "delete_token")
 
       assert Map.has_key?(result["files"], "main.go")
       comments = result["files"]["main.go"]["comments"]
