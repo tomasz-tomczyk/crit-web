@@ -808,7 +808,9 @@ defmodule Crit.Reviews do
           end
         end)
         |> Ecto.Multi.run(:responses, fn _repo, _changes ->
-          {:ok, import_responses(review, payload["responses"], scope)}
+          # Clamped to the round this share creates.
+          {:ok,
+           import_responses(%{review | review_round: new_round}, payload["responses"], scope)}
         end)
         |> Ecto.Multi.update(:review, upsert_review_changeset(review, review_changes, cli_args))
         |> Repo.transaction()
@@ -2965,11 +2967,19 @@ defmodule Crit.Reviews do
   # go through.
   defp import_responses(_review, nil, _actor), do: :ok
 
+  #
+  # The list is capped at the instance's comment limit, and each entry is
+  # clamped so a payload can't claim the future (it would stay the "latest"
+  # response forever) or a round the review hasn't reached.
   defp import_responses(%Review{} = review, responses, %Scope{user: %User{id: user_id}})
        when is_list(responses) do
-    Enum.each(responses, fn attrs ->
+    now = DateTime.utc_now()
+
+    responses
+    |> Enum.take(Settings.get().max_comments_per_review)
+    |> Enum.each(fn attrs ->
       case import_entry(attrs) do
-        {:ok, entry} -> upsert_imported_response(review, user_id, entry)
+        {:ok, entry} -> upsert_imported_response(review, user_id, clamp_entry(entry, review, now))
         :error -> :ok
         {:error, _} -> :ok
       end
@@ -2996,6 +3006,14 @@ defmodule Crit.Reviews do
   end
 
   defp import_entry(_attrs), do: :error
+
+  defp clamp_entry(entry, %Review{review_round: current}, now) do
+    %{
+      entry
+      | submitted_at: Enum.min([entry.submitted_at, now], DateTime),
+        review_round: entry.review_round |> max(0) |> min(current || 0)
+    }
+  end
 
   defp parse_submitted_at(nil), do: {:ok, DateTime.utc_now()}
 

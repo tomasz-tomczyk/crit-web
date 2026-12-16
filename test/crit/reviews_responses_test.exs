@@ -546,6 +546,33 @@ defmodule Crit.ReviewsResponsesTest do
       }
     end
 
+    test "a future submitted_at and a round the review hasn't reached are clamped", ctx do
+      {:ok, review} =
+        Reviews.create_review(Scope.for_user(ctx.reviewer), @files, 1, [], [],
+          responses: [
+            payload_response(%{"submitted_at" => "2999-01-01T00:00:00Z", "review_round" => 7})
+          ]
+        )
+
+      assert [response] = Reviews.list_responses(review)
+      assert response.review_round == 1
+      assert DateTime.compare(response.submitted_at, DateTime.utc_now()) != :gt
+    end
+
+    test "only as many as the comment limit are imported", ctx do
+      limit = Crit.Settings.get().max_comments_per_review
+
+      responses =
+        for n <- 1..(limit + 5), do: payload_response(%{"external_id" => "resp_#{n}"})
+
+      {:ok, review} =
+        Reviews.create_review(Scope.for_user(ctx.reviewer), @files, 2, [], [],
+          responses: responses
+        )
+
+      assert length(Reviews.list_responses(review)) == limit
+    end
+
     test "are imported for the bearer user with origin local, linked to their comments", ctx do
       ana = Scope.for_user(ctx.reviewer)
 
@@ -553,7 +580,7 @@ defmodule Crit.ReviewsResponsesTest do
         Reviews.create_review(
           ana,
           @files,
-          0,
+          2,
           [Map.put(payload_comment("c_1", "fix"), "user_id", ctx.reviewer.id)],
           [],
           responses: [payload_response()]
