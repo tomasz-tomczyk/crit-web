@@ -3236,7 +3236,7 @@ body.comments-panel-anim #commentsPanelResizer {
    adding more tint read as a big jump in light themes. */
 @keyframes comment-form-flash {
   0% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--crit-brand) 30%, transparent); }
-  100% { box-shadow: 0 0 0 2px transparent; }
+  100% { box-shadow: 0 0 0 2px var(--crit-brand-subtle); }
 }
 
 /* ===== Comment templates and the selection toolbar's pinned templates =====
@@ -5375,7 +5375,7 @@ body.sidebar-resizing * {
 
 @keyframes crit-preview-flash {
   0%   { box-shadow: 0 0 0 2px var(--crit-brand-cta); }
-  100% { box-shadow: 0 0 0 2px transparent; }
+  100% { box-shadow: 0 0 0 2px var(--crit-brand-subtle); }
 }
 
 /* --- Selection composer (new DOM-anchored comment) --- */
