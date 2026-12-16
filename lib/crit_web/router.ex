@@ -19,13 +19,15 @@ defmodule CritWeb.Router do
   pipeline :api do
     plug :accepts, ["json"]
     plug CritWeb.Plugs.SecurityHeaders
-    plug CritWeb.Plugs.RateLimit, response: :json
     # LocalhostCors must run BEFORE ApiAuth: browsers never send Authorization
     # on CORS preflight (OPTIONS), and a 401 from ApiAuth must still carry
     # Access-Control-Allow-Origin so the browser surfaces the real status
     # instead of a opaque CORS failure. LocalhostCors halts OPTIONS itself.
     plug CritWeb.Plugs.LocalhostCors
     plug CritWeb.Plugs.ApiAuth
+    # After auth, so a verified service token gets its own bucket. Bad tokens
+    # are throttled per IP inside the auth plug (`CritWeb.BearerAuth`).
+    plug CritWeb.Plugs.RateLimit, response: :json
   end
 
   pipeline :device_api do
@@ -37,8 +39,9 @@ defmodule CritWeb.Router do
   pipeline :auth_api do
     plug :accepts, ["json"]
     plug CritWeb.Plugs.SecurityHeaders
-    plug CritWeb.Plugs.RateLimit, response: :json
     plug CritWeb.Plugs.RequireBearerAuth
+    # After auth, see the :api pipeline.
+    plug CritWeb.Plugs.RateLimit, response: :json
   end
 
   pipeline :newsletter_writes do

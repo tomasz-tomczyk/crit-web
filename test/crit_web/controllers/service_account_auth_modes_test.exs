@@ -205,6 +205,24 @@ defmodule CritWeb.ServiceAccountAuthModesTest do
       assert List.last(statuses) == 429
     end
 
+    test "made-up service tokens do not dodge the per-IP limit on browser routes" do
+      Application.put_env(:crit, :selfhosted, false)
+      Application.put_env(:crit, CritWeb.Plugs.RateLimit, disabled: false)
+      ip = {10, 97, :rand.uniform(250), :rand.uniform(250)}
+
+      # The newsletter bucket allows 5 POSTs a minute per caller.
+      statuses =
+        for n <- 1..6 do
+          ip_conn(ip)
+          |> bearer("crit_sa_guess_#{n}_#{System.unique_integer([:positive])}")
+          |> post(~p"/newsletter/subscribe", newsletter: %{email: "invalid"})
+          |> Map.fetch!(:status)
+        end
+
+      assert Enum.take(statuses, 5) == List.duplicate(422, 5)
+      assert List.last(statuses) == 429
+    end
+
     test "service tokens are limited per token, not per shared IP", %{sa: sa} do
       Application.put_env(:crit, CritWeb.Plugs.RateLimit, disabled: false)
       {token_a, _} = service_account_token_fixture(sa)
