@@ -81,6 +81,40 @@ defmodule CritWeb.Plugs.RateLimitTest do
       assert call_plug(post, limit: 1, methods: ["POST"]).status == 429
     end
 
+    test "an unverified crit_sa_ header is keyed on the IP", %{conn: conn, ip: ip} do
+      for n <- 1..3 do
+        conn
+        |> with_ip(ip)
+        |> put_req_header("authorization", "Bearer crit_sa_made_up_#{n}")
+        |> call_plug(limit: 3)
+      end
+
+      blocked =
+        conn
+        |> with_ip(ip)
+        |> put_req_header("authorization", "Bearer crit_sa_another_guess")
+        |> call_plug(limit: 3)
+
+      assert blocked.status == 429
+    end
+
+    test "a verified service-account scope gets its own bucket", %{conn: conn, ip: ip} do
+      for _ <- 1..3, do: conn |> with_ip(ip) |> call_plug(limit: 3)
+
+      sa = %Crit.ServiceAccount{id: Ecto.UUID.generate(), name: "agent"}
+      org = %Crit.Organizations.Organization{id: Ecto.UUID.generate()}
+      scope = Crit.Accounts.Scope.for_service_account(%{sa | organization: org}, [])
+
+      verified =
+        conn
+        |> with_ip(ip)
+        |> put_req_header("authorization", "Bearer crit_sa_verified")
+        |> assign(:current_scope, scope)
+        |> call_plug(limit: 3)
+
+      refute verified.halted
+    end
+
     test "is bypassed when E2E=true", %{conn: conn, ip: ip} do
       System.put_env("E2E", "true")
       on_exit(fn -> System.delete_env("E2E") end)

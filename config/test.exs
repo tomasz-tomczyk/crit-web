@@ -68,6 +68,7 @@ config :crit, start_github_stars: false
 # trip the limiter across the suite. Plug-specific tests opt back in locally.
 config :crit, CritWeb.Plugs.RateLimit, disabled: true
 config :crit, CritWeb.Plugs.AuthRateLimit, disabled: true
+config :crit, CritWeb.BearerAuth, failure_throttle_disabled: true
 
 # Preview isolation is prod-only (PREVIEW_HOST + PHX_HOST) by default. The
 # dedicated security/isolation E2E project opts the test env in via env vars so

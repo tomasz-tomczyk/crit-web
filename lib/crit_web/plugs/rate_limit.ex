@@ -11,9 +11,19 @@ defmodule CritWeb.Plugs.RateLimit do
       sent on a 429 response. Pass `:json` from API pipelines.
     * `:bucket` — independent rate-limit bucket (default `"global"`).
     * `:methods` — HTTP methods to limit (default all methods).
+
+  A request whose service-account token (`Bearer crit_sa_…`) the auth plug
+  has already verified (a service-account `:current_scope`) is keyed on a hash
+  of the token instead of the IP: agents often share CI egress IPs, and one
+  agent must not use up another's budget. Every other request, including one
+  that only carries an unverified `crit_sa_` value, is keyed on the IP. API
+  pipelines that want the token key put this plug after their auth plug.
   """
 
   import Plug.Conn
+
+  alias Crit.Accounts.Scope
+  alias Crit.ServiceAccount
 
   @default_limit 180
   @window :timer.minutes(1)
@@ -36,9 +46,8 @@ defmodule CritWeb.Plugs.RateLimit do
       limit = Keyword.get(opts, :limit, @default_limit)
       response = Keyword.get(opts, :response, :text)
       bucket = Keyword.get(opts, :bucket, "global")
-      ip = conn.remote_ip |> :inet.ntoa() |> to_string()
 
-      case Crit.RateLimit.hit("#{bucket}:#{ip}", @window, limit) do
+      case Crit.RateLimit.hit("#{bucket}:#{caller_key(conn)}", @window, limit) do
         {:allow, _} ->
           conn
 
@@ -53,6 +62,20 @@ defmodule CritWeb.Plugs.RateLimit do
       end
     end
   end
+
+  # Only a verified service-account scope gets its own bucket. The header
+  # alone proves nothing: a made-up `crit_sa_` value must not dodge the
+  # per-IP limit.
+  defp caller_key(%{assigns: %{current_scope: %Scope{service_account: %ServiceAccount{}}}} = conn) do
+    case CritWeb.BearerAuth.bearer_token(conn) do
+      {:ok, token} -> "sa:" <> (:crypto.hash(:sha256, token) |> Base.url_encode64(padding: false))
+      :error -> ip_key(conn)
+    end
+  end
+
+  defp caller_key(conn), do: ip_key(conn)
+
+  defp ip_key(conn), do: conn.remote_ip |> :inet.ntoa() |> to_string()
 
   defp body_for(:json), do: {"application/json", ~s({"error":"Too many requests"})}
   defp body_for(:text), do: {"text/plain", "Too many requests"}

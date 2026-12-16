@@ -26,6 +26,25 @@ Reviews auto-expire after 30 days of inactivity.
 
 On crit.md, visitors can subscribe from the homepage, footer, or [newsletter archive](https://crit.md/newsletter) without creating an account. Public signups require email confirmation; signed-in dashboard and settings toggles apply immediately. Consent events record the signup source and page, confirmation, and unsubscribe history. Confirmation emails use the configured `SMTP_FROM` address. Set `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` to check signups with Cloudflare Turnstile; the widget stays hidden unless Cloudflare wants the visitor to click a checkbox.
 
+## Service accounts
+
+A service account lets an agent or a CI job use the API without a person's
+login. It belongs to an organization, and its comments show a `bot` label.
+
+- An org admin creates one in the organization's settings, then creates a
+  token for it. Tokens start with `crit_sa_` and are shown once. Send one as
+  `Authorization: Bearer crit_sa_...`.
+- Each token has scopes: `reviews:read` reads reviews, `reviews:write` shares
+  and updates them, `reviews:delete` deletes them, `comments:read` reads
+  comments and `comments:write` writes them. A call without the scope it
+  needs gets a 403. A share or update with `reviews:write` may carry comments
+  in its payload without `comments:write`: those comments are part of the
+  review the token is allowed to write.
+- A token reaches only its own organization's reviews, and changes only the
+  reviews and comments its service account wrote.
+- Tokens expire after 90 days unless you pick another date or "never".
+  Revoke a token on the same page. A revoked or expired token gets a 401.
+
 ## Self-Hosting
 
 Crit Web can be self-hosted with Docker. You need PostgreSQL 17+.

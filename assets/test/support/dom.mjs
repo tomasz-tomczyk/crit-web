@@ -19,6 +19,9 @@ export function install({ protocol = 'http:', cookie = '', theme = null, systemL
     children: [], remove() { this.isConnected = false },
     appendChild(child) { this.children.push(child); return child },
     querySelector() { return null },
+    attrs: new Map(),
+    getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null },
+    setAttribute(name, value) { this.attrs.set(name, String(value)) },
   })
   globalThis.window = globalThis
   globalThis.location = { protocol }

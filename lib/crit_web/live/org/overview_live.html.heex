@@ -60,9 +60,20 @@
                       <p class="text-sm font-medium text-(--crit-fg-primary) truncate">
                         {Reviews.display_filename(review)}
                       </p>
-                      <div class="flex items-center gap-3 mt-0.5">
-                        <span :if={review.author_name} class="text-xs text-(--crit-fg-muted)">
-                          {review.author_name}
+                      <div class="flex items-center gap-3 mt-0.5 min-w-0">
+                        <CritWeb.Components.ReviewTable.bot_author
+                          :if={Reviews.summary_by_service_account?(review)}
+                          name={Reviews.summary_author_name(review)}
+                          class="text-xs text-(--crit-fg-muted)"
+                        />
+                        <span
+                          :if={
+                            !Reviews.summary_by_service_account?(review) &&
+                              Reviews.summary_author_name(review)
+                          }
+                          class="text-xs text-(--crit-fg-muted) truncate min-w-0"
+                        >
+                          {Reviews.summary_author_name(review)}
                         </span>
                         <span class="text-xs text-(--crit-fg-muted)">
                           {review.file_count} {if review.file_count == 1,

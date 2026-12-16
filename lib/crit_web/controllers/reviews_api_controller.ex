@@ -1,8 +1,9 @@
 defmodule CritWeb.ReviewsApiController do
   use CritWeb, :controller
 
-  alias Crit.Accounts.Scope
   alias Crit.Reviews
+
+  plug CritWeb.Plugs.RequireTokenScope, index: ["reviews:read"]
 
   @doc """
   GET /api/reviews — cursor-paginated list of the caller's reviews, or of an
@@ -10,9 +11,11 @@ defmodule CritWeb.ReviewsApiController do
 
   Query params: `limit` (1..500, default 50), `after` (cursor from the
   previous page's `next_cursor`), `org` (organization slug).
+
+  A service account lists only its own org (with or without `org`).
   """
   def index(conn, params) do
-    scope = Scope.for_user(conn.assigns.current_user)
+    scope = conn.assigns.current_scope
     opts = [org: params["org"], limit: params["limit"], after: params["after"]]
 
     case Reviews.list_reviews_page(scope, opts) do

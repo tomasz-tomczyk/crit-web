@@ -16,12 +16,21 @@ defmodule Crit.User do
     timestamps(type: :utc_datetime)
   end
 
-  @doc "Changeset for users created via OAuth (`provider` + `provider_uid` required). Includes `:name` for first-insert."
+  @doc """
+  Changeset for users created via OAuth (`provider` + `provider_uid` required).
+  Includes `:name` for first-insert.
+
+  The provider's name is not the person's choice, so a trailing `[bot]` (which
+  marks service accounts) is stripped instead of failing sign-in. A name that
+  is only `[bot]` becomes `nil` (shown as "User").
+  """
   def oauth_changeset(user, attrs) do
     user
     |> cast(attrs, [:provider, :provider_uid, :email, :name, :avatar_url])
+    |> update_change(:name, &Crit.DisplayName.strip_bot_suffix/1)
     |> validate_required([:provider, :provider_uid])
     |> validate_length(:name, max: 80)
+    |> validate_not_bot_name()
     |> downcase_email()
     |> unique_constraint([:provider, :provider_uid])
     |> unique_constraint(:email, name: :users_email_lower_idx)
@@ -49,6 +58,7 @@ defmodule Crit.User do
     |> validate_email()
     |> validate_password(opts)
     |> validate_length(:name, max: 80)
+    |> validate_not_bot_name()
     |> unique_constraint(:email, name: :users_email_lower_idx)
   end
 
@@ -64,6 +74,7 @@ defmodule Crit.User do
       user
       |> cast(attrs, [:name, :email])
       |> validate_length(:name, max: 80)
+      |> validate_not_bot_name()
 
     if Map.has_key?(attrs, "email") or Map.has_key?(attrs, :email) do
       changeset
@@ -163,7 +174,7 @@ defmodule Crit.User do
   constraint on email for these users.
   """
   def trusted_proxy_changeset(user, %{email: email}) when is_binary(email) do
-    name = default_name_from_email(email)
+    name = email |> default_name_from_email() |> Crit.DisplayName.strip_bot_suffix()
 
     user
     |> cast(%{email: email, name: name}, [:email, :name])
@@ -185,5 +196,16 @@ defmodule Crit.User do
     email
     |> String.split("@", parts: 2)
     |> List.first()
+  end
+
+  # "[bot]" marks service accounts on comments, so people can't end their
+  # name with it. OAuth inserts strip the suffix first (the provider's name is
+  # not a choice), then run this as a backstop.
+  defp validate_not_bot_name(changeset) do
+    validate_change(changeset, :name, fn :name, name ->
+      if Crit.DisplayName.reserved?(name),
+        do: [name: "can't end in [bot]"],
+        else: []
+    end)
   end
 end

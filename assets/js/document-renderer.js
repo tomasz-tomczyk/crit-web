@@ -4,6 +4,7 @@ import { sanitizeCommentHtml } from "./comment-html"
 import { installDocumentSanitizer, sanitizeRenderedHtml } from "./document-html"
 import { applyAutoTextDirection } from "./text-direction"
 import { copyText } from "./clipboard"
+import { authorHandle, withBotLabel } from "./author-badge"
 import { suggestionOriginalLines } from "./suggestion-original-lines"
 import {
   commentMd,
@@ -4317,8 +4318,8 @@ function createCommentElement(comment, ctx) {
   if (comment.author_display_name) {
     const authorBadge = document.createElement('span')
     authorBadge.className = 'comment-author-badge author-color-' + authorColorIndex(comment.author_display_name)
-    authorBadge.textContent = '@' + comment.author_display_name
-    headerLeft.appendChild(authorBadge)
+    authorBadge.textContent = authorHandle(comment)
+    headerLeft.appendChild(withBotLabel(authorBadge, comment))
   } else {
     const author = document.createElement("span")
     author.className = "comment-author" + (isOwn ? " comment-author-you" : "")
@@ -4825,6 +4826,12 @@ function editReply(commentId, reply, ctx) {
     if (!newBody || saveBtn.disabled) return
     saveBtn.disabled = true
     pushCommentMutation(ctx, "edit_reply", { id: reply.id, body: newBody }, {
+      // reply_updated only patches a rendered .reply-body, and the editor
+      // replaced it: close the editor here, as Cancel does.
+      onSuccess: () => {
+        reply.body = newBody
+        render(ctx)
+      },
       onError: () => { saveBtn.disabled = false },
     })
   })
@@ -4886,8 +4893,8 @@ function createResolvedElement(comment, ctx) {
   if (comment.author_display_name) {
     const authorBadge = document.createElement('span')
     authorBadge.className = 'comment-author-badge author-color-' + authorColorIndex(comment.author_display_name)
-    authorBadge.textContent = '@' + comment.author_display_name
-    headerLeft.appendChild(authorBadge)
+    authorBadge.textContent = authorHandle(comment)
+    headerLeft.appendChild(withBotLabel(authorBadge, comment))
   }
   if (comment.review_round >= 1) {
     const roundBadge = document.createElement('span')

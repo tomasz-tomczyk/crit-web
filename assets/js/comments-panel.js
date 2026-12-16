@@ -18,6 +18,7 @@
 import markdownit from "markdown-it"
 import { sanitizeCommentHtml, normalizeCommentMarkdown } from "./comment-html"
 import { applyAutoTextDirection } from "./text-direction"
+import { authorHandle, withBotLabel } from "./author-badge"
 import remoteImages from "../vendor/crit/crit-remote-images.js"
 
 // ---- Shared helpers ---------------------------------------------------------
@@ -169,8 +170,8 @@ function buildAuthorEl(c, adapter, { reply = false } = {}) {
   if (c.author_display_name) {
     const badge = document.createElement('span')
     badge.className = 'comment-author-badge author-color-' + authorColorIndex(c.author_display_name)
-    badge.textContent = '@' + c.author_display_name
-    return badge
+    badge.textContent = authorHandle(c)
+    return withBotLabel(badge, c)
   }
   const author = document.createElement('span')
   author.className = 'comment-author' + (isOwn ? ' comment-author-you' : '')
