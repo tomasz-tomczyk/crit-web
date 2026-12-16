@@ -46,8 +46,13 @@ test.describe("service accounts", () => {
     await expect(page).toHaveURL(new RegExp(`/orgs/${org.slug}/service-accounts/[0-9a-f-]{36}$`));
     await expect(page.locator("#service-account-name")).toContainText(name);
 
+    // A new account opens the token form. Access is two radio groups.
     await page.getByPlaceholder("e.g. ci-runner").fill("ci");
-    await page.locator("#token-scope-reviews-read").check();
+    const form = page.locator("#token-form");
+    await form.getByRole("group", { name: "Reviews" }).getByRole("radio", { name: "Read", exact: true }).check();
+    await form.getByRole("group", { name: "Comments" }).getByRole("radio", { name: "None" }).check();
+    await expect(page.locator("#token-access-preview")).toContainText("This token can read reviews.");
+    await expect(page.locator("#token-access-scopes")).toHaveText("reviews:read");
     await page.locator('select[name="token[expiry]"]').selectOption("30");
     await page.locator("#create-token").click();
 
@@ -61,6 +66,8 @@ test.describe("service accounts", () => {
     expect(await who.json()).toMatchObject({ type: "service_account", name, org: { slug: org.slug } });
 
     await expect(page.locator("#tokens-list")).toContainText("ci");
+    await expect(page.locator("#tokens-list")).toContainText("Reviews: read.");
+    await expect(page.locator("#service-account-access")).toContainText("it can read reviews.");
 
     // Gone after a reload: never stored, never rendered again.
     await page.reload();
@@ -268,8 +275,9 @@ test.describe("service accounts", () => {
 
     await loginAs(page, admin.user_id);
     await page.goto(`/orgs/${org.slug}/service-accounts/${sa.service_account_id}`);
-    await expect(page.locator(`#token-${sa.token_id}`)).toContainText("never expires");
+    await expect(page.locator(`#tokens-list #token-${sa.token_id}`)).toContainText("Never");
     await expect(page.locator(`#token-${sa.token_id} [data-badge]`)).toHaveCount(0);
+    await expect(page.locator("#fact-next-expiry")).toContainText("None of its tokens expire");
   });
 
   test("tokens expiring within 14 days are flagged; expired and revoked ones are marked", async ({ page, request }) => {
@@ -302,6 +310,12 @@ test.describe("service accounts", () => {
     await page.goto(`/orgs/${org.slug}/service-accounts/${soon.service_account_id}`);
     await expect(page.locator(`#token-${soon.token_id} [data-badge="expiring-soon"]`)).toBeVisible();
     await expect(page.locator(`#token-${later.token_id} [data-badge]`)).toHaveCount(0);
+    await expect(page.locator("#fact-next-expiry")).toContainText("soon, in 5 days");
+    // Expired and revoked tokens fold away under one line.
+    const dead = page.locator("#dead-tokens");
+    await expect(dead.locator("summary")).toHaveText("2 revoked or expired tokens");
+    await expect(dead.locator(`#token-${expired.token_id}`)).toBeHidden();
+    await dead.locator("summary").click();
     await expect(page.locator(`#token-${expired.token_id} [data-badge="expired"]`)).toBeVisible();
     await expect(page.locator(`#token-${revoked.token_id} [data-badge="revoked"]`)).toBeVisible();
   });
@@ -461,7 +475,8 @@ test.describe("service accounts", () => {
     await page.goto(`/orgs/${org.slug}/service-accounts/${sa.service_account_id}`);
     page.once("dialog", (d) => d.accept());
     await page.locator(`#token-${sa.token_id}`).getByRole("button", { name: "Revoke" }).click();
-    await expect(page.locator(`#token-${sa.token_id} [data-badge="revoked"]`)).toBeVisible();
+    await expect(page.locator(`#dead-tokens #token-${sa.token_id} [data-badge="revoked"]`)).toHaveCount(1);
+    await expect(page.locator(`#tokens-list #token-${sa.token_id}`)).toHaveCount(0);
 
     const res = await doc();
     expect(res.status()).toBe(401);
