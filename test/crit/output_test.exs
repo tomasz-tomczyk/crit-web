@@ -287,7 +287,7 @@ defmodule Crit.OutputTest do
       assert length(result.files["b.go"].comments) == 1
       assert result.review_round == 1
       assert result.share_url == "http://localhost:4000/r/test-token"
-      assert result.delete_token == "del-token"
+      refute Map.has_key?(result, :delete_token)
     end
 
     test "filters out comments with nil file_path" do
