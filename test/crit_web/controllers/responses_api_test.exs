@@ -183,7 +183,10 @@ defmodule CritWeb.ResponsesApiTest do
              |> json_response(403)
 
       assert user_conn(ctx.owner)
-             |> post(~p"/api/reviews/#{ctx.review.token}/responses", %{state: "commented"})
+             |> post(~p"/api/reviews/#{ctx.review.token}/responses", %{
+               state: "commented",
+               body: "Summary"
+             })
              |> json_response(201)
     end
 
@@ -192,6 +195,16 @@ defmodule CritWeb.ResponsesApiTest do
              |> user_conn()
              |> post(~p"/api/reviews/#{ctx.review.token}/responses", %{state: "lgtm"})
              |> json_response(422)
+    end
+
+    test "commented with no body and no drafts is a 422 nothing_to_send", ctx do
+      conn =
+        ctx.reviewer
+        |> user_conn()
+        |> post(~p"/api/reviews/#{ctx.review.token}/responses", %{state: "commented", body: " "})
+
+      assert %{"error" => "nothing_to_send"} = json_response(conn, 422)
+      assert Reviews.list_responses(ctx.review) == []
     end
 
     test "a service account can send commented on its own review, with comments:write", ctx do
@@ -242,7 +255,8 @@ defmodule CritWeb.ResponsesApiTest do
     test "lists every response oldest first, comments by id and external_id", ctx do
       {:ok, _} =
         Reviews.submit_response(Scope.for_user(ctx.reviewer), ctx.review, %{
-          "state" => "commented"
+          "state" => "commented",
+          "body" => "Summary"
         })
 
       {:ok, _} =
@@ -264,7 +278,8 @@ defmodule CritWeb.ResponsesApiTest do
 
       {:ok, _} =
         Reviews.submit_response(Scope.for_user(ctx.reviewer), ctx.review, %{
-          "state" => "changes_requested"
+          "state" => "changes_requested",
+          "body" => "Summary"
         })
 
       list = fn ->
@@ -326,7 +341,10 @@ defmodule CritWeb.ResponsesApiTest do
   describe "GET /api/reviews/:token/status" do
     test "returns the round, the latest response and this round's responses", ctx do
       {:ok, mine} =
-        Reviews.submit_response(Scope.for_user(ctx.owner), ctx.review, %{"state" => "commented"})
+        Reviews.submit_response(Scope.for_user(ctx.owner), ctx.review, %{
+          "state" => "commented",
+          "body" => "Summary"
+        })
 
       {:ok, theirs} =
         Reviews.submit_response(Scope.for_user(ctx.reviewer), ctx.review, %{"state" => "approved"})

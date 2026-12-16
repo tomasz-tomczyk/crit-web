@@ -291,12 +291,18 @@ defmodule Crit.Reviews do
         {:error, :not_found}
 
       %Comment{} = comment ->
-        if comment_owned_by?(scope, comment) do
-          comment
-          |> Comment.body_changeset(%{"body" => body})
-          |> Repo.update()
-        else
-          {:error, :unauthorized}
+        cond do
+          comment_owned_by?(scope, comment) ->
+            comment
+            |> Comment.body_changeset(%{"body" => body})
+            |> Repo.update()
+
+          # Someone else's draft does not exist for this caller (§ 4b).
+          comment.pending ->
+            {:error, :not_found}
+
+          true ->
+            {:error, :unauthorized}
         end
     end
   end
@@ -313,11 +319,20 @@ defmodule Crit.Reviews do
       %Comment{} = comment ->
         comment = Repo.preload(comment, :review)
 
-        if comment_owned_by?(scope, comment) or Scope.admin?(scope) or
-             org_admin_of_review?(scope, comment.review) do
-          Repo.delete(comment)
-        else
-          {:error, :unauthorized}
+        cond do
+          comment_owned_by?(scope, comment) ->
+            Repo.delete(comment)
+
+          # Someone else's draft does not exist for this caller, admins
+          # included (§ 4b): they can't see it, so they can't delete it.
+          comment.pending ->
+            {:error, :not_found}
+
+          Scope.admin?(scope) or org_admin_of_review?(scope, comment.review) ->
+            Repo.delete(comment)
+
+          true ->
+            {:error, :unauthorized}
         end
     end
   end
@@ -2550,7 +2565,11 @@ defmodule Crit.Reviews do
 
   Returns `{:ok, response}` (with `:comments`, `:user`, `:service_account`
   preloaded), or `{:error, reason}` where reason is `:cannot_respond`
-  (anonymous, D4), `:invalid_state`, `:state_not_allowed` (D5) or a changeset.
+  (anonymous, D4), `:invalid_state`, `:state_not_allowed` (D5),
+  `:nothing_to_send` (`commented` or `changes_requested` with no body and no
+  draft to publish), `:comments_disallowed` / `:comments_require_login` (the
+  caller has drafts but the review no longer takes comments from them) or a
+  changeset.
   """
   def submit_response(%Scope{} = scope, %Review{} = review, attrs) when is_map(attrs) do
     with :ok <- if(can_respond?(scope), do: :ok, else: {:error, :cannot_respond}),
@@ -2578,7 +2597,7 @@ defmodule Crit.Reviews do
       |> ReviewResponse.create_changeset(%{state: state, body: body})
     end)
     |> Ecto.Multi.run(:published, fn repo, %{response: response} ->
-      publish_drafts(repo, scope, review, response)
+      publish_drafts(repo, scope, review, response, body)
     end)
     # Phase G hook: enqueue the `response.submitted` webhook here, inside the
     # transaction (outbox), with `Crit.Webhooks.enqueue/2`.
@@ -2599,17 +2618,41 @@ defmodule Crit.Reviews do
     end
   end
 
-  defp publish_drafts(repo, scope, review, response) do
-    filter = draft_author_filter(scope)
-
-    {count, _} =
-      repo.update_all(
-        from(c in Comment, where: c.review_id == ^review.id and c.pending, where: ^filter),
-        set: [pending: false, response_id: response.id, updated_at: utc_now_second()]
+  # Publishes the caller's drafts under `response`, inside the submit
+  # transaction. Checked here, not by the page, since the page's draft count
+  # can be stale (another tab, a double click, the API):
+  #   * drafts are published only while the review still takes comments;
+  #   * `commented` and `changes_requested` need a body or at least one
+  #     draft published by this call (`approved` needs neither).
+  defp publish_drafts(repo, scope, review, response, body) do
+    drafts =
+      from(c in Comment,
+        where: c.review_id == ^review.id and c.pending,
+        where: ^draft_author_filter(scope)
       )
 
-    {:ok, count}
+    with :ok <- check_drafts_allowed(repo, scope, review, drafts),
+         {count, _} <-
+           repo.update_all(drafts,
+             set: [pending: false, response_id: response.id, updated_at: utc_now_second()]
+           ),
+         :ok <- check_something_to_send(response.state, body, count) do
+      {:ok, count}
+    end
   end
+
+  defp check_drafts_allowed(repo, scope, review, drafts) do
+    if repo.exists?(drafts) do
+      policy = repo.one(from r in Review, where: r.id == ^review.id, select: r.comment_policy)
+      check_comment_policy(scope, %{review | comment_policy: policy || review.comment_policy})
+    else
+      :ok
+    end
+  end
+
+  defp check_something_to_send(:approved, _body, _published), do: :ok
+  defp check_something_to_send(_state, nil, 0), do: {:error, :nothing_to_send}
+  defp check_something_to_send(_state, _body, _published), do: :ok
 
   defp utc_now_second, do: DateTime.utc_now() |> DateTime.truncate(:second)
 

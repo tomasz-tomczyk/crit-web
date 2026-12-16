@@ -645,13 +645,17 @@ defmodule CritWeb.Org.ServiceAccountsLiveTest do
       {:ok, waiting} = Reviews.create_review(sa_scope, @files, 0, [], [])
 
       {:ok, _} =
-        Reviews.submit_response(Scope.for_user(alice), approved, %{"state" => "commented"})
+        Reviews.submit_response(Scope.for_user(alice), approved, %{
+          "state" => "commented",
+          "body" => "Summary"
+        })
 
       {:ok, _} = Reviews.submit_response(Scope.for_user(bob), approved, %{"state" => "approved"})
 
       {:ok, _} =
         Reviews.submit_response(Scope.for_user(alice), changes, %{
-          "state" => "changes_requested"
+          "state" => "changes_requested",
+          "body" => "Summary"
         })
 
       {:ok, view, _html} = live(conn, show_path(org, sa))

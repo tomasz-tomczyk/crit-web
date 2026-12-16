@@ -170,7 +170,8 @@ defmodule Crit.ReviewsResponsesTest do
       for state <- ~w(commented approved changes_requested) do
         assert {:ok, %ReviewResponse{state: atom}} =
                  Reviews.submit_response(Scope.for_user(ctx.reviewer), ctx.review, %{
-                   "state" => state
+                   "state" => state,
+                   "body" => "Summary"
                  })
 
         assert Atom.to_string(atom) == state
@@ -185,10 +186,17 @@ defmodule Crit.ReviewsResponsesTest do
 
       for state <- ~w(approved changes_requested) do
         assert {:error, :state_not_allowed} =
-                 Reviews.submit_response(owner, ctx.review, %{"state" => state})
+                 Reviews.submit_response(owner, ctx.review, %{
+                   "state" => state,
+                   "body" => "Summary"
+                 })
       end
 
-      assert {:ok, _} = Reviews.submit_response(owner, ctx.review, %{"state" => "commented"})
+      assert {:ok, _} =
+               Reviews.submit_response(owner, ctx.review, %{
+                 "state" => "commented",
+                 "body" => "Summary"
+               })
     end
 
     test "a service account can only comment on its own review but may approve others in its org",
@@ -201,7 +209,12 @@ defmodule Crit.ReviewsResponsesTest do
       assert {:error, :state_not_allowed} =
                Reviews.submit_response(sa_scope, own, %{"state" => "approved"})
 
-      assert {:ok, response} = Reviews.submit_response(sa_scope, own, %{"state" => "commented"})
+      assert {:ok, response} =
+               Reviews.submit_response(sa_scope, own, %{
+                 "state" => "commented",
+                 "body" => "Summary"
+               })
+
       assert response.service_account_id == sa.id
       assert Reviews.serialize_response(response).author_type == "service_account"
       assert String.ends_with?(Reviews.serialize_response(response).author, "[bot]")
@@ -215,7 +228,10 @@ defmodule Crit.ReviewsResponsesTest do
     test "anonymous callers can't respond", ctx do
       for scope <- [%Scope{}, Scope.for_visitor("anon", "Anon")] do
         assert {:error, :cannot_respond} =
-                 Reviews.submit_response(scope, ctx.review, %{"state" => "commented"})
+                 Reviews.submit_response(scope, ctx.review, %{
+                   "state" => "commented",
+                   "body" => "Summary"
+                 })
       end
 
       assert Repo.aggregate(ReviewResponse, :count) == 0
@@ -225,9 +241,89 @@ defmodule Crit.ReviewsResponsesTest do
       for state <- [nil, "", "lgtm", "APPROVED"] do
         assert {:error, :invalid_state} =
                  Reviews.submit_response(Scope.for_user(ctx.reviewer), ctx.review, %{
-                   "state" => state
+                   "state" => state,
+                   "body" => "Summary"
                  })
       end
+    end
+  end
+
+  describe "submit_response/3 checks there is something to send" do
+    test "commented or changes_requested with no body and no drafts is refused", ctx do
+      ana = Scope.for_user(ctx.reviewer)
+
+      for state <- ~w(commented changes_requested), body <- [nil, "", "   "] do
+        assert {:error, :nothing_to_send} =
+                 Reviews.submit_response(ana, ctx.review, %{"state" => state, "body" => body})
+      end
+
+      assert Reviews.list_responses(ctx.review) == []
+    end
+
+    test "approved needs neither a body nor drafts", ctx do
+      assert {:ok, _} =
+               Reviews.submit_response(Scope.for_user(ctx.reviewer), ctx.review, %{
+                 "state" => "approved"
+               })
+    end
+
+    test "a second submit of the same drafts is refused, not sent empty", ctx do
+      ana = Scope.for_user(ctx.reviewer)
+      draft(ana, ctx.review)
+
+      assert {:ok, _} = Reviews.submit_response(ana, ctx.review, %{"state" => "commented"})
+
+      # A double click or a second tab: the drafts are already published.
+      assert {:error, :nothing_to_send} =
+               Reviews.submit_response(ana, ctx.review, %{"state" => "commented"})
+
+      assert length(Reviews.list_responses(ctx.review)) == 1
+    end
+  end
+
+  describe "submit_response/3 and the comment policy" do
+    setup ctx do
+      ana = Scope.for_user(ctx.reviewer)
+      draft(ana, ctx.review, "drafted before comments were turned off")
+      ctx.review |> Ecto.Changeset.change(comment_policy: :disallowed) |> Repo.update!()
+      %{ana: ana}
+    end
+
+    test "drafts are not published once comments are turned off", ctx do
+      assert {:error, :comments_disallowed} =
+               Reviews.submit_response(ctx.ana, ctx.review, %{
+                 "state" => "commented",
+                 "body" => "Summary"
+               })
+
+      assert [%Comment{pending: true}] = Reviews.list_comments(ctx.review, ctx.ana)
+      assert Reviews.list_responses(ctx.review) == []
+    end
+
+    test "a verdict without drafts can still be sent", ctx do
+      ben = Scope.for_user(ctx.other)
+      assert {:ok, _} = Reviews.submit_response(ben, ctx.review, %{"state" => "approved"})
+    end
+  end
+
+  describe "someone else's draft" do
+    test "can't be edited or deleted, not even by an admin of the review's org", ctx do
+      org = organization_fixture(ctx.owner)
+
+      {:ok, review} =
+        Reviews.create_review(Scope.for_user(ctx.owner), @files, 0, [], [], org: org.slug)
+
+      review = Reviews.get_by_token(review.token)
+      ana = Scope.for_user(ctx.reviewer)
+      membership_fixture(org, ctx.reviewer)
+      ana_draft = draft(ana, review, "private")
+
+      admin = org_scope(ctx.owner, org)
+      assert {:error, :not_found} = Reviews.delete_comment(admin, ana_draft.id)
+      assert {:error, :not_found} = Reviews.update_comment(admin, ana_draft.id, "changed")
+      assert Repo.get!(Comment, ana_draft.id).body == "private"
+
+      assert {:ok, _} = Reviews.delete_comment(ana, ana_draft.id)
     end
   end
 
@@ -294,7 +390,12 @@ defmodule Crit.ReviewsResponsesTest do
 
     test "older responses keep their round", ctx do
       ana = Scope.for_user(ctx.reviewer)
-      {:ok, first} = Reviews.submit_response(ana, ctx.review, %{"state" => "changes_requested"})
+
+      {:ok, first} =
+        Reviews.submit_response(ana, ctx.review, %{
+          "state" => "changes_requested",
+          "body" => "Summary"
+        })
 
       {:ok, :updated, updated} =
         Reviews.upsert_review(%Scope{}, ctx.review.token, ctx.review.delete_token, %{
@@ -323,7 +424,10 @@ defmodule Crit.ReviewsResponsesTest do
              }
 
       {:ok, mine} =
-        Reviews.submit_response(Scope.for_user(ctx.owner), ctx.review, %{"state" => "commented"})
+        Reviews.submit_response(Scope.for_user(ctx.owner), ctx.review, %{
+          "state" => "commented",
+          "body" => "Summary"
+        })
 
       {:ok, theirs} =
         Reviews.submit_response(Scope.for_user(ctx.reviewer), ctx.review, %{"state" => "approved"})
@@ -352,7 +456,7 @@ defmodule Crit.ReviewsResponsesTest do
 
   describe "author_is_org_member" do
     defp respond(scope, review, state) do
-      {:ok, r} = Reviews.submit_response(scope, review, %{"state" => state})
+      {:ok, r} = Reviews.submit_response(scope, review, %{"state" => state, "body" => "Summary"})
       r
     end
 
@@ -490,7 +594,9 @@ defmodule Crit.ReviewsResponsesTest do
         )
 
       [owner_comment] = Repo.all(from c in Comment, where: c.external_id == "c_owner")
-      {:ok, owner_response} = Reviews.submit_response(owner, review, %{"state" => "commented"})
+
+      {:ok, owner_response} =
+        Reviews.submit_response(owner, review, %{"state" => "commented", "body" => "Summary"})
 
       Repo.update_all(from(c in Comment, where: c.id == ^owner_comment.id),
         set: [response_id: owner_response.id]

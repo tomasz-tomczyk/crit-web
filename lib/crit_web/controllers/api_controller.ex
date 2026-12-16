@@ -316,6 +316,19 @@ defmodule CritWeb.ApiController do
           |> put_status(422)
           |> json(%{error: "state must be commented, approved or changes_requested"})
 
+        {:error, :nothing_to_send} ->
+          conn
+          |> put_status(422)
+          |> json(%{
+            error: "nothing_to_send",
+            message: "commented and changes_requested need a body or a draft comment"
+          })
+
+        {:error, reason} when reason in [:comments_disallowed, :comments_require_login] ->
+          conn
+          |> put_status(403)
+          |> json(%{error: "Comments are turned off on this review; delete your drafts first"})
+
         {:error, %Ecto.Changeset{} = changeset} ->
           errors = Ecto.Changeset.traverse_errors(changeset, fn {msg, _opts} -> msg end)
           conn |> put_status(422) |> json(%{error: "Validation failed", details: errors})
