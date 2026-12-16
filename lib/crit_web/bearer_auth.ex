@@ -167,9 +167,9 @@ defmodule CritWeb.BearerAuth do
       else: Crit.RateLimit.hit("bad_bearer:#{ip}", @failure_window, @failure_limit)
   end
 
+  # Set only in config/test.exs, which the Playwright server also runs on.
   defp disabled? do
-    System.get_env("E2E") == "true" or
-      Application.get_env(:crit, __MODULE__, [])[:failure_throttle_disabled] == true
+    Application.get_env(:crit, __MODULE__, [])[:failure_throttle_disabled] == true
   end
 
   defp message({:service_account, reason}), do: message(reason)

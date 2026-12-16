@@ -205,6 +205,20 @@ defmodule CritWeb.ServiceAccountAuthModesTest do
       assert List.last(statuses) == 429
     end
 
+    test "the E2E env var does not switch the bad-token throttle off" do
+      Application.put_env(:crit, CritWeb.BearerAuth, failure_throttle_disabled: false)
+      System.put_env("E2E", "true")
+      on_exit(fn -> System.delete_env("E2E") end)
+      ip = {10, 95, :rand.uniform(250), :rand.uniform(250)}
+
+      statuses =
+        for _ <- 1..31 do
+          (ip_conn(ip) |> bearer("crit_sa_guess") |> get(~p"/api/auth/whoami")).status
+        end
+
+      assert List.last(statuses) == 429
+    end
+
     test "made-up service tokens do not dodge the per-IP limit on browser routes" do
       Application.put_env(:crit, :selfhosted, false)
       Application.put_env(:crit, CritWeb.Plugs.RateLimit, disabled: false)
