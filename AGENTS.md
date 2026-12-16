@@ -58,6 +58,7 @@ crit-web/
 │   │   │       ├── members_live.ex  # /orgs/:org_slug/members — members, roles, invites (send/resend/revoke for admins)
 │   │   │       ├── settings_live.ex # /orgs/:org_slug/settings — name/slug (admin)
 │   │   │       ├── service_accounts_live.ex # /orgs/:org_slug/service-accounts[/:id] — service accounts, tokens, webhook (admin)
+│   │   │       ├── service_account_access.ex # Token scopes <-> the page's Reviews/Comments choices and plain-English access sentences
 │   │   │       └── invite_accept_live.ex # /invites/:token — accept/decline from email link
 │   │   ├── components/              # core_components.ex, layouts.ex
 │   │   └── plugs/                   # security_headers, rate_limit, api_auth, require_bearer_auth, require_token_scope, localhost_cors, canonical_host

@@ -14,7 +14,8 @@ defmodule CritWeb.Org.ServiceAccountsLive do
 
   import CritWeb.Helpers, only: [time_ago: 1]
 
-  alias Crit.{Organizations, ServiceAccount, ServiceAccounts, ServiceAccountToken, Webhooks}
+  alias Crit.{Organizations, ServiceAccount, ServiceAccounts, Webhooks}
+  alias CritWeb.Org.ServiceAccountAccess, as: Access
 
   @reviews_per_page 20
   @expiry_presets ~w(30 90 180 365)
@@ -31,13 +32,15 @@ defmodule CritWeb.Org.ServiceAccountsLive do
       |> assign(:selfhosted, Application.get_env(:crit, :selfhosted) == true)
       |> assign(:org, org)
       |> assign(:orgs, Organizations.list_user_organizations(scope))
-      |> assign(:valid_scopes, ServiceAccountToken.valid_scopes())
+      |> assign(:reviews_levels, Access.reviews_levels())
+      |> assign(:comments_levels, Access.comments_levels())
       |> assign(:expiring_soon_days, ServiceAccounts.expiring_soon_days())
       |> assign(:token_reveal, nil)
       |> assign(:secret_reveal, nil)
       # Stable row ids for browser tests.
       |> stream_configure(:service_accounts, dom_id: &"service-account-#{&1.id}")
       |> stream_configure(:tokens, dom_id: &"token-#{&1.id}")
+      |> stream_configure(:dead_tokens, dom_id: &"token-#{&1.id}")
       |> stream_configure(:reviews, dom_id: &"sa-review-#{&1.id}")
       |> stream_configure(:deliveries, dom_id: &"delivery-#{&1.id}")
 
@@ -75,6 +78,8 @@ defmodule CritWeb.Org.ServiceAccountsLive do
         |> assign(:webhook_form, webhook_form(service_account))
         |> assign(:token_form, token_form())
         |> load_tokens()
+        |> assign(:token_form_open, socket.assigns[:token_form_open] == true)
+        |> open_token_form_when_empty()
         |> load_reviews(1)
         |> load_deliveries()
 
@@ -199,7 +204,7 @@ defmodule CritWeb.Org.ServiceAccountsLive do
          {:ok, {plaintext, token}} <-
            ServiceAccounts.create_token(scope, service_account, %{
              name: params["name"] || "",
-             scopes: params["scopes"] || [],
+             scopes: Access.scopes(params["reviews"], params["comments"]),
              expires_at: expires_at
            }) do
       {:noreply,
@@ -210,8 +215,8 @@ defmodule CritWeb.Org.ServiceAccountsLive do
          plaintext: plaintext
        })
        |> assign(:token_form, token_form())
-       |> assign(:token_count, socket.assigns.token_count + 1)
-       |> stream_insert(:tokens, token, at: 0)}
+       |> assign(:token_form_open, false)
+       |> load_tokens()}
     else
       {:error, :invalid_expiry} ->
         {:noreply,
@@ -229,6 +234,14 @@ defmodule CritWeb.Org.ServiceAccountsLive do
     end
   end
 
+  def handle_event("toggle_token_form", _params, socket) do
+    {:noreply, assign(socket, :token_form_open, !socket.assigns.token_form_open)}
+  end
+
+  def handle_event("cancel_token_form", _params, socket) do
+    {:noreply, socket |> assign(:token_form_open, false) |> assign(:token_form, token_form())}
+  end
+
   def handle_event("dismiss_token", _params, socket) do
     {:noreply, assign(socket, :token_reveal, nil)}
   end
@@ -237,10 +250,11 @@ defmodule CritWeb.Org.ServiceAccountsLive do
     sa_id = socket.assigns.service_account.id
 
     case ServiceAccounts.revoke_token(socket.assigns.current_scope, id) do
-      {:ok, %ServiceAccountToken{service_account_id: ^sa_id} = token} ->
+      {:ok, %{service_account_id: ^sa_id}} ->
         {:noreply,
          socket
-         |> stream_insert(:tokens, token)
+         |> assign(:now, now())
+         |> load_tokens()
          |> put_flash(:info, "Token revoked.")}
 
       {:error, _} ->
@@ -261,13 +275,62 @@ defmodule CritWeb.Org.ServiceAccountsLive do
 
   ## Loading
 
+  # Live tokens are listed; revoked and expired ones fold away. The rail's
+  # facts are worked out here, since streams can't be read back.
   defp load_tokens(socket) do
     {:ok, tokens} =
       ServiceAccounts.list_tokens(socket.assigns.current_scope, socket.assigns.service_account)
 
+    now = socket.assigns.now
+
+    {live, dead} =
+      Enum.split_with(
+        tokens,
+        &(ServiceAccounts.token_status(&1, now) in [:active, :expiring_soon])
+      )
+
     socket
     |> assign(:token_count, length(tokens))
-    |> stream(:tokens, tokens, reset: true)
+    |> assign(:live_token_count, length(live))
+    |> assign(:dead_token_count, length(dead))
+    |> assign(:dead_tokens_label, dead_tokens_label(dead, now))
+    |> assign(:access_phrases, live |> Enum.flat_map(& &1.scopes) |> Access.phrases())
+    |> assign(:last_call, last_call(tokens))
+    |> assign(:next_to_expire, next_to_expire(live))
+    |> stream(:tokens, live, reset: true)
+    |> stream(:dead_tokens, dead, reset: true)
+  end
+
+  defp open_token_form_when_empty(socket) do
+    if socket.assigns.live_token_count == 0,
+      do: assign(socket, :token_form_open, true),
+      else: socket
+  end
+
+  defp last_call(tokens) do
+    tokens
+    |> Enum.filter(& &1.last_used_at)
+    |> Enum.max_by(& &1.last_used_at, DateTime, fn -> nil end)
+  end
+
+  defp next_to_expire(live_tokens) do
+    live_tokens
+    |> Enum.filter(& &1.expires_at)
+    |> Enum.min_by(& &1.expires_at, DateTime, fn -> nil end)
+  end
+
+  defp dead_tokens_label([], _now), do: nil
+
+  defp dead_tokens_label(dead, now) do
+    statuses = dead |> Enum.map(&ServiceAccounts.token_status(&1, now)) |> Enum.uniq()
+    n = length(dead)
+    noun = if n == 1, do: "token", else: "tokens"
+
+    case statuses do
+      [:revoked] -> "#{n} revoked #{noun}"
+      [:expired] -> "#{n} expired #{noun}"
+      _ -> "#{n} revoked or expired #{noun}"
+    end
   end
 
   defp load_reviews(socket, page) do
@@ -312,7 +375,8 @@ defmodule CritWeb.Org.ServiceAccountsLive do
   defp token_form(params \\ %{}, errors \\ []) do
     defaults = %{
       "name" => "",
-      "scopes" => [],
+      "reviews" => "share",
+      "comments" => "write",
       "expiry" => "90",
       "expires_on" => ""
     }
@@ -367,9 +431,6 @@ defmodule CritWeb.Org.ServiceAccountsLive do
   defp format_date(nil), do: "-"
   defp format_date(%DateTime{} = dt), do: Calendar.strftime(dt, "%b %-d, %Y")
 
-  defp format_datetime(nil), do: "-"
-  defp format_datetime(%DateTime{} = dt), do: Calendar.strftime(dt, "%b %-d, %Y %H:%M UTC")
-
   defp active_tokens_label(%ServiceAccount{tokens: tokens}, now) when is_list(tokens) do
     case Enum.count(tokens, &(ServiceAccounts.token_status(&1, now) in [:active, :expiring_soon])) do
       1 -> "1 active token"
@@ -381,7 +442,74 @@ defmodule CritWeb.Org.ServiceAccountsLive do
 
   defp min_custom_date, do: Date.utc_today() |> Date.add(1) |> Date.to_iso8601()
 
-  defp scope_checked?(form, scope), do: scope in List.wrap(form[:scopes].value)
+  defp form_scopes(form), do: Access.scopes(form[:reviews].value, form[:comments].value)
+
+  defp count_noun(0, _one, _many), do: nil
+  defp count_noun(1, one, _many), do: "1 #{one}"
+  defp count_noun(n, _one, many), do: "#{n} #{many}"
+
+  defp review_meta(review) do
+    files = review.file_count || 0
+    comments = review.comment_count || 0
+
+    [
+      count_noun(files, "file", "files") || "no files",
+      count_noun(comments, "comment", "comments") || "no comments"
+    ]
+    |> Enum.join(", ")
+  end
+
+  # Off, On or Disabled, for the pill next to the Webhook heading and the rail.
+  defp webhook_state(%ServiceAccount{webhook_url: nil}), do: :off
+  defp webhook_state(%ServiceAccount{webhook_disabled_at: %DateTime{}}), do: :disabled
+  defp webhook_state(%ServiceAccount{}), do: :on
+
+  defp webhook_state_label(:off), do: "Off"
+  defp webhook_state_label(:on), do: "On"
+  defp webhook_state_label(:disabled), do: "Disabled"
+
+  defp webhook_state_classes(:on), do: "text-(--crit-green) bg-(--crit-green)/12"
+  defp webhook_state_classes(:disabled), do: "text-(--crit-red) bg-(--crit-red)/12"
+  defp webhook_state_classes(:off), do: "text-(--crit-fg-muted) bg-(--crit-bg-elevated)"
+
+  defp webhook_dot(:on), do: "bg-(--crit-green)"
+  defp webhook_dot(:disabled), do: "bg-(--crit-red)"
+  defp webhook_dot(:off), do: "bg-(--crit-fg-muted)"
+
+  defp webhook_fact(%ServiceAccount{} = sa) do
+    case webhook_state(sa) do
+      :disabled -> "Disabled on #{format_short_date(sa.webhook_disabled_at)}"
+      state -> webhook_state_label(state)
+    end
+  end
+
+  defp format_short_date(%DateTime{} = dt), do: Calendar.strftime(dt, "%b %-d")
+
+  # One delivery line's time: "Today, 11:04" or "Dec 14, 16:20" (UTC).
+  defp format_log_time(%DateTime{} = dt, %DateTime{} = now) do
+    if DateTime.to_date(dt) == DateTime.to_date(now),
+      do: Calendar.strftime(dt, "Today, %H:%M"),
+      else: Calendar.strftime(dt, "%b %-d, %H:%M")
+  end
+
+  defp delivery_dot(:delivered), do: "bg-(--crit-green)"
+  defp delivery_dot(:failed), do: "bg-(--crit-red)"
+  defp delivery_dot(:pending), do: "bg-(--crit-yellow)"
+
+  defp delivery_summary(delivery) do
+    attempts = count_noun(delivery.attempts, "attempt", "attempts")
+
+    case delivery.status do
+      :failed ->
+        Enum.join(Enum.reject([delivery.last_error || "Failed", attempts], &is_nil/1), ", ")
+
+      :pending ->
+        if attempts, do: "Retrying, #{attempts} so far", else: "Queued"
+
+      :delivered ->
+        if delivery.event == "ping", do: "Test event", else: "Delivered"
+    end
+  end
 
   defp field_errors(form, field) do
     Enum.map(form[field].errors, &translate_error/1)
