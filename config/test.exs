@@ -70,6 +70,11 @@ config :crit, CritWeb.Plugs.RateLimit, disabled: true
 config :crit, CritWeb.Plugs.AuthRateLimit, disabled: true
 config :crit, CritWeb.BearerAuth, failure_throttle_disabled: true
 
+# Per-review throttles the API keeps on for ExUnit (tests cover them). The
+# Playwright server (E2E=true) turns them off: its specs poll and retry from
+# one IP. Read once here, at boot; app code never reads E2E.
+config :crit, CritWeb.ApiController, e2e_throttles_disabled: e2e_mode?
+
 # Preview isolation is prod-only (PREVIEW_HOST + PHX_HOST) by default. The
 # dedicated security/isolation E2E project opts the test env in via env vars so
 # it can bring up a second Phoenix instance with isolation active; nothing

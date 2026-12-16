@@ -719,7 +719,7 @@ defmodule CritWeb.ApiController do
   end
 
   defp rate_limit_status(conn, _opts) do
-    if System.get_env("E2E") == "true" do
+    if e2e_throttles_disabled?() do
       conn
     else
       caller =
@@ -742,6 +742,12 @@ defmodule CritWeb.ApiController do
           |> halt()
       end
     end
+  end
+
+  # Set only by config/test.exs, and only when the Playwright server boots
+  # it (E2E=true): ExUnit keeps these throttles on and tests them.
+  defp e2e_throttles_disabled? do
+    Application.get_env(:crit, __MODULE__, [])[:e2e_throttles_disabled] == true
   end
 
   defp parse_visibility("unlisted"), do: :unlisted
