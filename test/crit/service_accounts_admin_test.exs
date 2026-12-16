@@ -192,6 +192,24 @@ defmodule Crit.ServiceAccountsAdminTest do
     end
   end
 
+  describe "delete/2 and drafts" do
+    test "deletes the account's drafts and keeps its published comments", %{scope: scope, sa: sa} do
+      sa_scope = service_account_scope(Repo.preload(sa, :organization))
+      {:ok, review} = Crit.Reviews.create_review(sa_scope, @files, 0, [], [])
+      review = Crit.Reviews.get_by_token(review.token)
+      attrs = %{"start_line" => 1, "end_line" => 1, "body" => "x", "scope" => "line"}
+
+      {:ok, draft} =
+        Crit.Reviews.create_comment(sa_scope, review, attrs, file_path: "a.md", pending: true)
+
+      {:ok, published} = Crit.Reviews.create_comment(sa_scope, review, attrs, file_path: "a.md")
+
+      assert {:ok, _} = ServiceAccounts.delete(scope, sa)
+      refute Repo.get(Crit.Comment, draft.id)
+      assert %{service_account_id: nil} = Repo.get(Crit.Comment, published.id)
+    end
+  end
+
   describe "delete/2" do
     test "deletes the account and its tokens; its reviews stay without it", %{
       scope: scope,

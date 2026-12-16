@@ -45,6 +45,20 @@ login. It belongs to an organization, and its comments show a `bot` label.
 - Tokens expire after 90 days unless you pick another date or "never".
   Revoke a token on the same page. A revoked or expired token gets a 401.
 
+## Responses and Finish review
+
+A signed-in reader can finish a review with a verdict, like a pull request
+review: **Comment**, **Approve** or **Request changes**. The person who
+shared the review can only comment.
+
+- Comments written while a response is in progress are drafts: only their
+  author sees them. Finish review publishes them together with the verdict
+  and an optional summary.
+- Comment and Request changes need a summary or at least one draft.
+  Approve needs neither.
+- Agents can submit with `POST /api/reviews/:token/responses` and poll
+  `GET /api/reviews/:token/status` to learn when someone responded.
+
 ## Self-Hosting
 
 Crit Web can be self-hosted with Docker. You need PostgreSQL 17+.
