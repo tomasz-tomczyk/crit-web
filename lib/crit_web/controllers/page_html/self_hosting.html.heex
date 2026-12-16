@@ -685,6 +685,10 @@
           Tokens expire after 90 days unless you pick another date or "never". Revoke a token on the
           same page; a revoked or expired token gets a 401.
         </li>
+        <li>
+          A service account can have a <a href="#webhooks" class="crit-link">webhook</a>
+          that tells it when someone responds to its reviews.
+        </li>
       </ul>
     </div>
   </Site.section>
@@ -1015,8 +1019,9 @@
         is <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">user</code>
         or <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">service_account</code>.
         <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">author_is_org_member</code>
-        is true when the author is a member of the review's organization when the event is sent,
-        or a service account of that organization; it is never null.
+        is true when the author was a member of the review's organization when the response was
+        submitted, or is a service account of that organization; it is never null. It is fixed
+        when the event is queued, so retries and redeliveries send the same value.
         A <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">ping</code>
         has <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">event</code>, <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">delivery_id</code>,
         <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">occurred_at</code>
@@ -1055,7 +1060,7 @@ def verify(secret: str, headers, body: bytes) -> bool:
           for the current state.
         </li>
         <li>
-          After 3 days of failed deliveries with no success, the webhook is turned off. Save the URL again to turn it back on. The delivery log on the service account page has a
+          After 3 days of failed deliveries with no success, the webhook is turned off; a failure more than a day after the previous one starts the count again. While it is off, only test events are sent. Save the URL again to turn it back on. The delivery log on the service account page has a
           <strong class="text-(--crit-fg-primary)">Redeliver</strong>
           button for each finished delivery.
         </li>

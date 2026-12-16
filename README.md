@@ -44,6 +44,8 @@ login. It belongs to an organization, and its comments show a `bot` label.
   reviews and comments its service account wrote.
 - Tokens expire after 90 days unless you pick another date or "never".
   Revoke a token on the same page. A revoked or expired token gets a 401.
+- A service account can have a webhook that tells it when someone responds to
+  its reviews. See [Service-account webhooks](#service-account-webhooks).
 
 ## Responses and Finish review
 
@@ -233,9 +235,10 @@ Body of `response.submitted`:
 }
 ```
 
-`author_is_org_member` is true when the author is a member of the review's
-organization when the event is sent, or a service account of that
-organization. It is never null. Use it to tell your own team's verdict from
+`author_is_org_member` is true when the author was a member of the review's
+organization when the response was submitted, or is a service account of that
+organization. It is fixed when the event is queued: retries and redeliveries
+send the same value. It is never null. Use it to tell your own team's verdict from
 an outsider's on a public review.
 
 `ping` has `event`, `delivery_id`, `occurred_at` and `service_account.name`.
@@ -258,7 +261,9 @@ network errors are retried (8 attempts over about a day); other 4xx stop the
 delivery. Deliveries can repeat and arrive out of order: dedupe by
 `X-Crit-Delivery`, order by `review.review_round` and `occurred_at`, or poll
 `GET /api/reviews/:token/status`. After 3 days of failures with no success the
-webhook is turned off until its URL is saved again.
+webhook is turned off until its URL is saved again; a failure more than a day
+after the previous one starts the count again. While it is off, only test
+events are sent.
 
 The URL must be `https` (`http` is also allowed self-hosted) and resolve only
 to public addresses; crit checks on save and before each delivery and connects
