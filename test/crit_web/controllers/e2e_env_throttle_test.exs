@@ -34,4 +34,17 @@ defmodule CritWeb.E2EEnvThrottleTest do
 
     assert List.last(statuses) == 429
   end
+
+  test "unknown review tokens stay rate limited" do
+    ip = {10, 95, :rand.uniform(250), :rand.uniform(250)}
+
+    statuses =
+      for _ <- 1..11 do
+        %{build_conn() | remote_ip: ip}
+        |> get(~p"/api/reviews/no-such-token/comments")
+        |> Map.fetch!(:status)
+      end
+
+    assert List.last(statuses) == 429
+  end
 end

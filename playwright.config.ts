@@ -77,6 +77,22 @@ export default defineConfig({
         // ecto.create/migrate reaches the right port (otherwise it exits
         // instantly and every spec hits a dead port).
         DB_PORT: process.env.DB_PORT || "5432",
+        // Webhook specs (e2e/webhooks.spec.ts): the receiver is a Node server
+        // on 127.0.0.1, which the SSRF guard refuses unless private hosts are
+        // allowed (http is allowed then too). Specs that need the hosted
+        // "refuse private hosts" behaviour switch it off for their duration
+        // through POST /api/test/seed-webhook-config. Metadata addresses stay
+        // refused either way.
+        WEBHOOK_ALLOW_PRIVATE_HOSTS: "true",
+        // Crit.Webhooks.Resolver.Stub answers: hook.test is the local
+        // receiver; rebind.test answers a public address once (the save-time
+        // check), then the metadata address (DNS rebinding at send time).
+        WEBHOOK_DNS_STUB: "hook.test=127.0.0.1;rebind.test=93.184.216.34|169.254.169.254",
+        // Forwarded explicitly so a longpoll run (CRIT_LIVEVIEW_TRANSPORT=
+        // longpoll mise run e2e ...) reaches Phoenix; unset means websocket.
+        ...(process.env.CRIT_LIVEVIEW_TRANSPORT
+          ? { CRIT_LIVEVIEW_TRANSPORT: process.env.CRIT_LIVEVIEW_TRANSPORT }
+          : {}),
       },
     },
     {
@@ -97,6 +113,9 @@ export default defineConfig({
         PREVIEW_HOST: "preview.127.0.0.1.nip.io",
         E2E: "true",
         PHX_SERVER: "true",
+        // Same database as the main server: leave webhook deliveries to it
+        // (it has the receiver settings, see webhooks.spec.ts).
+        E2E_WEBHOOKS_QUEUE: "false",
         DB_PORT: process.env.DB_PORT || "5432",
       },
     },

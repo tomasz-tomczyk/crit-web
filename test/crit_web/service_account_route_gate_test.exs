@@ -66,7 +66,7 @@ defmodule CritWeb.ServiceAccountRouteGateTest do
 
   # Dev/test-only seed routes (compiled out of prod, no bearer auth).
   defp seed_route?(route) do
-    route.path =~ ~r{/seed-|^/api/test/}
+    route.path =~ ~r{/seed-|/test-notifications$|^/api/test/}
   end
 
   defp fill_params(path) do
