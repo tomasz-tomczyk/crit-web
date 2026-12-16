@@ -21,7 +21,8 @@ defmodule CritWeb.Org.ServiceAccountsLive do
   # Events that act on the account shown on the :show page. A crafted one
   # sent while the index is open has no account to act on.
   @show_events ~w(delete_service_account validate_webhook save_webhook rotate_webhook_secret
-                  validate_token create_token toggle_token_form revoke_token reviews_page)
+                  validate_token create_token toggle_token_form revoke_token reviews_page
+                  send_test_event redeliver)
   @expiry_presets ~w(30 90 180 365)
 
   @impl true
@@ -228,6 +229,10 @@ defmodule CritWeb.Org.ServiceAccountsLive do
 
       {:error, :in_progress} ->
         {:noreply, put_flash(socket, :error, "That delivery is still being retried.")}
+
+      {:error, :disabled} ->
+        {:noreply,
+         put_flash(socket, :error, "The webhook is disabled. Save the URL again to turn it on.")}
 
       {:error, :no_webhook} ->
         {:noreply, put_flash(socket, :error, "Set a webhook URL first.")}
@@ -590,7 +595,7 @@ defmodule CritWeb.Org.ServiceAccountsLive do
     case state do
       "approved" -> "Approved" <> by
       "changes_requested" -> "Changes requested" <> by
-      "commented" -> "Commented on" <> by
+      "commented" -> "Commented" <> by
       _ -> "Delivered"
     end
   end
