@@ -1574,6 +1574,14 @@ defmodule Crit.Reviews do
     external_id = attrs["external_id"]
     existing = external_id && Map.get(existing_by_external_id, external_id)
 
+    # A stored reply with this external_id keeps its author (see
+    # resolve_attribution/3), so it keeps its words too unless the caller
+    # wrote it: nobody can put words under someone else's name.
+    attrs =
+      if existing && not own_comment?(existing, actor),
+        do: Map.put(attrs, "body", existing.body),
+        else: attrs
+
     %Comment{}
     |> Comment.reply_changeset(attrs)
     |> Ecto.Changeset.put_change(:parent_id, comment.id)

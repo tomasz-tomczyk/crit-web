@@ -314,6 +314,38 @@ defmodule Crit.ReviewsReshareTest do
       assert moved.user_id == nil
     end
 
+    test "a reply moved by external_id keeps its author's words",
+         %{scope: scope, review: review, web: web, reviewer: reviewer, their_reply: their_reply} do
+      their_reply |> Ecto.Changeset.change(external_id: "rp_theirs") |> Repo.update!()
+
+      comments =
+        reshare(scope, review, [
+          own(%{"replies" => [%{"external_id" => "rp_theirs", "body" => "forged words"}]}),
+          fetched(web)
+        ])
+
+      mine = Enum.find(comments, &(&1.external_id == "c1"))
+      assert [moved] = mine.replies
+      assert moved.user_id == reviewer.id
+      assert moved.body == "and this"
+    end
+
+    test "the sharer's own reply moved by external_id takes the payload body",
+         %{scope: scope, review: review, web: web, sharer: sharer, my_reply: my_reply} do
+      my_reply |> Ecto.Changeset.change(external_id: "rp_mine") |> Repo.update!()
+
+      comments =
+        reshare(scope, review, [
+          own(%{"replies" => [%{"external_id" => "rp_mine", "body" => "edited"}]}),
+          fetched(web)
+        ])
+
+      mine = Enum.find(comments, &(&1.external_id == "c1"))
+      assert [moved] = mine.replies
+      assert moved.user_id == sharer.id
+      assert moved.body == "edited"
+    end
+
     test "left out of the payload are deleted",
          %{scope: scope, review: review, web: web} do
       comments = reshare(scope, review, [fetched(web)])
