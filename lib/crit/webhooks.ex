@@ -103,7 +103,8 @@ defmodule Crit.Webhooks do
   def list_deliveries(%Scope{} = scope, %ServiceAccount{} = service_account, opts \\ []) do
     limit = Keyword.get(opts, :limit, @default_delivery_limit)
 
-    if Scope.org_admin?(scope) and service_account.organization_id == Scope.org_id(scope) do
+    if service_account.organization_id == Scope.org_id(scope) and
+         Crit.Organizations.admin_now?(scope) do
       deliveries =
         from(d in WebhookDelivery,
           where: d.service_account_id == ^service_account.id,

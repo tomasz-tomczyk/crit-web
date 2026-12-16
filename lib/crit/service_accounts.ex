@@ -120,33 +120,56 @@ defmodule Crit.ServiceAccounts do
       when is_map(attrs) do
     with :ok <- check_org_admin(scope),
          :ok <- check_belongs_to_org(scope, service_account) do
-      changeset = ServiceAccount.webhook_changeset(service_account, attrs)
-
-      {changeset, secret} =
-        case Ecto.Changeset.get_field(changeset, :webhook_url) do
-          nil ->
-            {Ecto.Changeset.change(changeset,
-               webhook_secret_encrypted: nil,
-               webhook_disabled_at: nil
-             ), nil}
-
-          _url when is_nil(service_account.webhook_secret_encrypted) ->
-            secret = Webhooks.generate_secret()
-
-            {Ecto.Changeset.change(changeset,
-               webhook_secret_encrypted: Webhooks.encrypt_secret(secret),
-               webhook_disabled_at: nil
-             ), secret}
-
-          _url ->
-            {Ecto.Changeset.change(changeset, webhook_disabled_at: nil), nil}
-        end
-
-      case Repo.update(changeset) do
-        {:ok, updated} -> {:ok, updated, secret}
-        {:error, changeset} -> {:error, changeset}
+      Repo.transact(fn -> lock_and_update_webhook(service_account, attrs) end)
+      |> case do
+        {:ok, {updated, secret}} -> {:ok, updated, secret}
+        {:error, _} = error -> error
       end
     end
+  end
+
+  # Builds the change from the row as it is now, locked: the page's copy can
+  # be stale (a background disable, another admin's save), and a change to a
+  # value the stale copy already holds would be dropped.
+  defp lock_and_update_webhook(%ServiceAccount{id: id}, attrs) do
+    case lock_service_account(id) do
+      nil -> {:error, :not_found}
+      service_account -> do_update_webhook(service_account, attrs)
+    end
+  end
+
+  defp do_update_webhook(service_account, attrs) do
+    changeset = ServiceAccount.webhook_changeset(service_account, attrs)
+
+    {changeset, secret} =
+      case Ecto.Changeset.get_field(changeset, :webhook_url) do
+        nil ->
+          {Ecto.Changeset.change(changeset,
+             webhook_secret_encrypted: nil,
+             webhook_disabled_at: nil
+           ), nil}
+
+        _url when is_nil(service_account.webhook_secret_encrypted) ->
+          secret = Webhooks.generate_secret()
+
+          {Ecto.Changeset.change(changeset,
+             webhook_secret_encrypted: Webhooks.encrypt_secret(secret),
+             webhook_disabled_at: nil
+           ), secret}
+
+        _url ->
+          {Ecto.Changeset.change(changeset, webhook_disabled_at: nil), nil}
+      end
+
+    case Repo.update(changeset) do
+      {:ok, updated} -> {:ok, {updated, secret}}
+      {:error, changeset} -> {:error, changeset}
+    end
+  end
+
+  defp lock_service_account(id) do
+    from(sa in ServiceAccount, where: sa.id == ^id, lock: "FOR UPDATE")
+    |> Repo.one()
   end
 
   @doc """
@@ -156,7 +179,17 @@ defmodule Crit.ServiceAccounts do
   """
   def rotate_webhook_secret(%Scope{} = scope, %ServiceAccount{} = service_account) do
     with :ok <- check_org_admin(scope),
-         :ok <- check_belongs_to_org(scope, service_account),
+         :ok <- check_belongs_to_org(scope, service_account) do
+      Repo.transact(fn -> lock_and_rotate_secret(service_account) end)
+      |> case do
+        {:ok, {updated, secret}} -> {:ok, updated, secret}
+        {:error, _} = error -> error
+      end
+    end
+  end
+
+  defp lock_and_rotate_secret(%ServiceAccount{id: id}) do
+    with %ServiceAccount{} = service_account <- lock_service_account(id) || {:error, :not_found},
          :ok <- check_has_webhook(service_account) do
       secret = Webhooks.generate_secret()
 
@@ -164,7 +197,7 @@ defmodule Crit.ServiceAccounts do
       |> Ecto.Changeset.change(webhook_secret_encrypted: Webhooks.encrypt_secret(secret))
       |> Repo.update()
       |> case do
-        {:ok, updated} -> {:ok, updated, secret}
+        {:ok, updated} -> {:ok, {updated, secret}}
         {:error, changeset} -> {:error, changeset}
       end
     end
@@ -189,6 +222,13 @@ defmodule Crit.ServiceAccounts do
        )}
     end
   end
+
+  defp check_token_of(_token, nil), do: :ok
+
+  defp check_token_of(%ServiceAccountToken{service_account_id: id}, %ServiceAccount{id: id}),
+    do: :ok
+
+  defp check_token_of(_token, _service_account), do: {:error, :not_found}
 
   defp check_has_webhook(%ServiceAccount{webhook_url: url}) when is_binary(url), do: :ok
   defp check_has_webhook(_), do: {:error, :no_webhook}
@@ -255,11 +295,21 @@ defmodule Crit.ServiceAccounts do
   Revokes a token by id. Org admins of the token's org only. Idempotent: an
   already revoked token keeps its first `revoked_at`.
   """
-  def revoke_token(%Scope{} = scope, token_id) do
+  def revoke_token(%Scope{} = scope, token_id), do: do_revoke_token(scope, nil, token_id)
+
+  @doc """
+  Like `revoke_token/2`, but only for a token of `service_account`: a token
+  of any other account is `{:error, :not_found}`.
+  """
+  def revoke_token(%Scope{} = scope, %ServiceAccount{} = service_account, token_id),
+    do: do_revoke_token(scope, service_account, token_id)
+
+  defp do_revoke_token(scope, service_account, token_id) do
     with :ok <- check_org_admin(scope),
          {:ok, uuid} <- cast_id(token_id),
          %ServiceAccountToken{} = token <-
            Repo.get(ServiceAccountToken, uuid) |> Repo.preload(:service_account),
+         :ok <- check_token_of(token, service_account),
          :ok <- check_belongs_to_org(scope, token.service_account) do
       case token.revoked_at do
         nil ->

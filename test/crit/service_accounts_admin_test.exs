@@ -6,6 +6,7 @@ defmodule Crit.ServiceAccountsAdminTest do
 
   use Crit.DataCase, async: true
 
+  import Ecto.Query
   import Crit.AccountsFixtures
   import Crit.OrganizationsFixtures
   import Crit.ServiceAccountsFixtures
@@ -102,6 +103,69 @@ defmodule Crit.ServiceAccountsAdminTest do
                ServiceAccounts.update_webhook(org_admin_scope(other), sa, %{
                  "webhook_url" => "https://a.example.com"
                })
+    end
+  end
+
+  describe "update_webhook/3 with a stale copy of the account" do
+    test "saving re-enables a webhook disabled after the page loaded", %{scope: scope, sa: sa} do
+      {:ok, page_copy, _} =
+        ServiceAccounts.update_webhook(scope, sa, %{"webhook_url" => "https://a.example.com"})
+
+      # Turned off in the background; the page still holds the old copy.
+      Repo.update_all(from(s in ServiceAccount, where: s.id == ^sa.id),
+        set: [webhook_disabled_at: DateTime.utc_now() |> DateTime.truncate(:second)]
+      )
+
+      assert {:ok, updated, nil} =
+               ServiceAccounts.update_webhook(scope, page_copy, %{
+                 "webhook_url" => "https://b.example.com"
+               })
+
+      assert updated.webhook_disabled_at == nil
+      assert Repo.get!(ServiceAccount, sa.id).webhook_disabled_at == nil
+    end
+
+    test "keeps a secret another admin set after the page loaded", %{scope: scope, sa: sa} do
+      # Both admins loaded the page before any URL was set.
+      {:ok, _, first_secret} =
+        ServiceAccounts.update_webhook(scope, sa, %{"webhook_url" => "https://a.example.com"})
+
+      assert {:ok, updated, nil} =
+               ServiceAccounts.update_webhook(scope, sa, %{
+                 "webhook_url" => "https://b.example.com"
+               })
+
+      assert {:ok, ^first_secret} = Webhooks.decrypt_secret(updated.webhook_secret_encrypted)
+    end
+
+    test "rotating works on the stored row", %{scope: scope, sa: sa} do
+      {:ok, _, _} =
+        ServiceAccounts.update_webhook(scope, sa, %{"webhook_url" => "https://a.example.com"})
+
+      # `sa` predates the URL, but the stored row has one.
+      assert {:ok, updated, new} = ServiceAccounts.rotate_webhook_secret(scope, sa)
+      assert {:ok, ^new} = Webhooks.decrypt_secret(updated.webhook_secret_encrypted)
+    end
+  end
+
+  describe "revoke_token/3" do
+    test "refuses a token of another service account of the org", %{
+      org: org,
+      scope: scope,
+      sa: sa
+    } do
+      other = service_account_fixture(org)
+      {plaintext, token} = service_account_token_fixture(other)
+
+      assert {:error, :not_found} = ServiceAccounts.revoke_token(scope, sa, token.id)
+      assert {:ok, _} = ServiceAccounts.verify_token(plaintext)
+    end
+
+    test "revokes a token of the given account", %{scope: scope, sa: sa} do
+      {plaintext, token} = service_account_token_fixture(sa)
+
+      assert {:ok, _} = ServiceAccounts.revoke_token(scope, sa, token.id)
+      assert {:error, :revoked} = ServiceAccounts.verify_token(plaintext)
     end
   end
 
