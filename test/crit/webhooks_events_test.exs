@@ -121,6 +121,28 @@ defmodule Crit.WebhooksEventsTest do
     end
   end
 
+  describe "drafts" do
+    test "a draft queues nothing, and the payload never carries comment text", ctx do
+      {:ok, _draft} =
+        Reviews.create_comment(
+          ctx.reviewer,
+          ctx.review,
+          %{"start_line" => 1, "end_line" => 1, "body" => "draft words only I see"},
+          file_path: "plan.md",
+          pending: true
+        )
+
+      assert deliveries(ctx.sa) == []
+      refute_enqueued(worker: DeliverWorker)
+
+      {:ok, _} =
+        Reviews.submit_response(ctx.reviewer, ctx.review, %{"state" => "commented"})
+
+      assert [delivery] = deliveries(ctx.sa)
+      refute Jason.encode!(delivery.payload) =~ "draft words"
+    end
+  end
+
   describe "outbox" do
     test "the delivery and its job roll back with the transaction", ctx do
       {:ok, response} =
