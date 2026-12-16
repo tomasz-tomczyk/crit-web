@@ -792,7 +792,7 @@ defmodule CritWeb.ApiController do
   defp not_found(conn) do
     ip = conn.remote_ip |> :inet.ntoa() |> to_string()
 
-    if System.get_env("E2E") == "true" do
+    if e2e_throttles_disabled?() do
       conn |> put_status(404) |> json(%{error: "Not found"})
     else
       case Crit.RateLimit.hit("invalid_token:#{ip}", :timer.minutes(5), 10) do
