@@ -348,7 +348,7 @@
         </li>
       </ul>
       <p>
-        The two OAuth options are mutually exclusive. Basic accounts are off by default and can run on their own or alongside either OAuth provider - useful for service accounts or users without an SSO identity.
+        The two OAuth options are mutually exclusive. Basic accounts are off by default and can run on their own or alongside either OAuth provider - useful for people without an SSO identity. For agents and CI, use <a href="#service-accounts" class="crit-link">service accounts</a> instead.
       </p>
     </div>
 
@@ -630,6 +630,46 @@
           Pin a specific version. Use for reproducible deployments.
         </p>
       </div>
+    </div>
+  </Site.section>
+
+  <%!-- Service accounts --%>
+  <Site.section id="service-accounts">
+    <div class="max-w-[640px]">
+      <h2 class="text-[clamp(28px,2.6vw,36px)] font-semibold leading-[1.1] tracking-[-0.02em] mb-4">
+        Service accounts<span class="text-(--crit-brand)">.</span>
+      </h2>
+      <p class="text-(--crit-fg-secondary) leading-relaxed mb-4">
+        A service account lets an agent or a CI job use the API without a person's login.
+        It belongs to an organization, not to a user, and its comments show a
+        <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">bot</code>
+        label.
+      </p>
+      <ul class="list-disc pl-5 space-y-2 text-sm text-(--crit-fg-secondary) leading-relaxed">
+        <li>
+          An org admin creates one under the organization's settings, then creates a token for it.
+          The token starts with
+          <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">crit_sa_</code>
+          and is shown once. Send it as <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">Authorization: Bearer crit_sa_...</code>.
+        </li>
+        <li>
+          Each token has scopes. <strong class="text-(--crit-fg-primary)">reviews:read</strong>
+          reads reviews, <strong class="text-(--crit-fg-primary)">reviews:write</strong>
+          shares and updates them (including the comments in the share),
+          <strong class="text-(--crit-fg-primary)">reviews:delete</strong>
+          deletes them, <strong class="text-(--crit-fg-primary)">comments:read</strong>
+          reads comments and <strong class="text-(--crit-fg-primary)">comments:write</strong>
+          writes them. A call without the scope it needs gets a 403.
+        </li>
+        <li>
+          A token reaches only its own organization's reviews, and changes only the reviews and
+          comments its service account wrote.
+        </li>
+        <li>
+          Tokens expire after 90 days unless you pick another date or "never". Revoke a token on the
+          same page; a revoked or expired token gets a 401.
+        </li>
+      </ul>
     </div>
   </Site.section>
 
