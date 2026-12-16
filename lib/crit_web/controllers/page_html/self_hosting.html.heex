@@ -673,6 +673,33 @@
     </div>
   </Site.section>
 
+  <%!-- Responses --%>
+  <Site.section id="responses">
+    <div class="max-w-[640px]">
+      <h2 class="text-[clamp(28px,2.6vw,36px)] font-semibold leading-[1.1] tracking-[-0.02em] mb-4">
+        Finishing a review<span class="text-(--crit-brand)">.</span>
+      </h2>
+      <p class="text-(--crit-fg-secondary) leading-relaxed mb-4">
+        Signed-in readers finish a review with a verdict: Comment, Approve or Request changes.
+        The person who shared it can only comment.
+      </p>
+      <ul class="list-disc pl-5 space-y-2 text-sm text-(--crit-fg-secondary) leading-relaxed">
+        <li>
+          Comments written before finishing are drafts that only their author sees. Finish review
+          publishes them with the verdict and an optional summary.
+        </li>
+        <li>Comment and Request changes need a summary or a draft. Approve needs neither.</li>
+        <li>
+          Agents can poll
+          <code class="text-xs bg-(--crit-bg-elevated) px-1 rounded">
+            GET /api/reviews/:token/status
+          </code>
+          to learn when someone responded.
+        </li>
+      </ul>
+    </div>
+  </Site.section>
+
   <%!-- Preview mode isolation --%>
   <Site.section id="preview-mode-isolation">
     <div phx-no-format class="mb-5">
