@@ -13,10 +13,16 @@ config :crit,
   smtp_from: "test@localhost",
   env: config_env()
 
+# Queue limits add up to 16 jobs at once; keep the Repo pool above that
+# (POOL_SIZE defaults to 20 in runtime.exs) so web requests still get
+# connections while every queue is busy.
 config :crit, Oban,
   repo: Crit.Repo,
-  queues: [notifications: 10, maintenance: 1],
+  queues: [notifications: 10, maintenance: 1, webhooks: 5],
   plugins: [
+    # Moves jobs stuck in `executing` after a node crash back to `available`.
+    # Longer than any worker's timeout (webhook deliveries: 30 s).
+    {Oban.Plugins.Lifeline, rescue_after: :timer.minutes(30)},
     {Oban.Plugins.Cron,
      crontab: [
        {"17 3 * * *", Crit.Notifications.CleanupWorker},

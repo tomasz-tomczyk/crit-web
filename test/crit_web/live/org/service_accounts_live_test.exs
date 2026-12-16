@@ -479,9 +479,12 @@ defmodule CritWeb.Org.ServiceAccountsLiveTest do
       sa = service_account_fixture(org)
       {:ok, view, _html} = live(conn, index_path(org))
 
-      for event <- ~w(delete_service_account rotate_webhook_secret toggle_token_form) do
+      for event <- ~w(delete_service_account rotate_webhook_secret toggle_token_form
+                      send_test_event) do
         render_click(view, event, %{})
       end
+
+      render_click(view, "redeliver", %{"id" => Ecto.UUID.generate()})
 
       render_click(view, "revoke_token", %{"id" => Ecto.UUID.generate()})
       render_click(view, "reviews_page", %{"page" => "2"})
@@ -555,7 +558,53 @@ defmodule CritWeb.Org.ServiceAccountsLiveTest do
       |> render_submit()
 
       refute has_element?(view, "#webhook-disabled-banner")
-      assert has_element?(view, "#webhook-state[data-state=on]", "On")
+      assert has_element?(view, "#webhook-state[data-state=delivering]", "Delivering")
+    end
+
+    test "a webhook whose deliveries fail shows Failing", %{conn: conn, org: org} do
+      sa = service_account_fixture(org)
+
+      {:ok, sa, _} =
+        ServiceAccounts.update_webhook(org_admin_scope(org), sa, %{
+          "webhook_url" => "https://hooks.example.com"
+        })
+
+      sa
+      |> Ecto.Changeset.change(webhook_failing_since: ~U[2026-12-14 16:20:00Z])
+      |> Repo.update!()
+
+      {:ok, view, _html} = live(conn, show_path(org, sa))
+
+      assert has_element?(view, "#webhook-state[data-state=failing]", "Failing")
+      assert has_element?(view, "#fact-webhook", "Failing since Dec 14")
+    end
+
+    test "a delivered response says who answered", %{conn: conn, org: org} do
+      sa = service_account_fixture(org)
+
+      deliveries =
+        for {state, text} <- [
+              {"approved", "Approved by Alice Chen"},
+              {"changes_requested", "Changes requested by Alice Chen"},
+              {"commented", "Commented by Alice Chen"}
+            ] do
+          delivery =
+            %WebhookDelivery{service_account_id: sa.id}
+            |> WebhookDelivery.create_changeset(%{
+              event: "response.submitted",
+              payload: %{"response" => %{"state" => state, "author" => "Alice Chen"}}
+            })
+            |> Ecto.Changeset.change(status: :delivered, attempts: 1, last_status_code: 200)
+            |> Repo.insert!()
+
+          {delivery, text}
+        end
+
+      {:ok, view, _html} = live(conn, show_path(org, sa))
+
+      for {delivery, text} <- deliveries do
+        assert view |> element("#delivery-#{delivery.id}") |> render() =~ text
+      end
     end
 
     test "the delivery log shows status, code and attempts", %{conn: conn, org: org} do
@@ -592,6 +641,65 @@ defmodule CritWeb.Org.ServiceAccountsLiveTest do
       {:ok, view, _html} = live(conn, show_path(org, sa))
 
       assert has_element?(view, "#webhook-deliveries-empty")
+    end
+
+    test "a URL that resolves to a private address is refused on save", %{conn: conn, org: org} do
+      sa = service_account_fixture(org)
+      host = "internal-#{System.unique_integer([:positive])}.example.com"
+      Crit.Webhooks.Resolver.Stub.put(host, [["10.1.2.3"]])
+      {:ok, view, _html} = live(conn, show_path(org, sa))
+
+      html =
+        view
+        |> form("#webhook-form", webhook: %{webhook_url: "https://#{host}/hook"})
+        |> render_submit()
+
+      assert html =~ "resolves to a private or reserved address"
+      assert Repo.get!(ServiceAccount, sa.id).webhook_url == nil
+    end
+
+    test "Send test event queues a ping and shows it in the log", %{conn: conn, org: org} do
+      sa = service_account_fixture(org)
+
+      {:ok, sa, _} =
+        ServiceAccounts.update_webhook(org_admin_scope(org), sa, %{
+          "webhook_url" => "https://hooks.example.com"
+        })
+
+      {:ok, view, _html} = live(conn, show_path(org, sa))
+      view |> element("#send-test-event") |> render_click()
+
+      assert [delivery] = Repo.all(WebhookDelivery)
+      assert delivery.event == "ping"
+      assert has_element?(view, "#delivery-#{delivery.id} [data-status=pending]")
+      assert has_element?(view, "#flash-info", "Test event queued")
+    end
+
+    test "there is no Send test event button without a URL", %{conn: conn, org: org} do
+      sa = service_account_fixture(org)
+      {:ok, view, _html} = live(conn, show_path(org, sa))
+      refute has_element?(view, "#send-test-event")
+    end
+
+    test "Redeliver requeues a finished delivery", %{conn: conn, org: org} do
+      sa = service_account_fixture(org)
+
+      {:ok, sa, _} =
+        ServiceAccounts.update_webhook(org_admin_scope(org), sa, %{
+          "webhook_url" => "https://hooks.example.com"
+        })
+
+      failed = insert_delivery(sa, %{status: :failed, attempts: 8, last_status_code: 500})
+      pending = insert_delivery(sa, %{status: :pending})
+
+      {:ok, view, _html} = live(conn, show_path(org, sa))
+      refute has_element?(view, "#redeliver-#{pending.id}")
+
+      view |> element("#redeliver-#{failed.id}") |> render_click()
+
+      assert Repo.get!(WebhookDelivery, failed.id).status == :pending
+      assert has_element?(view, "#delivery-#{failed.id} [data-status=pending]")
+      assert has_element?(view, "#flash-info", "Delivery queued again")
     end
   end
 

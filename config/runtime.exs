@@ -41,6 +41,14 @@ if webhook_key = System.get_env("WEBHOOK_ENCRYPTION_KEY") do
   config :crit, :webhook_encryption_key, webhook_key
 end
 
+# Webhook URLs may point at private, loopback, CGNAT and link-local
+# addresses (and use http). For self-hosted instances whose agents run on
+# an internal network, and for local test receivers. Cloud metadata
+# addresses stay refused. See Crit.Webhooks.URLGuard.
+if System.get_env("WEBHOOK_ALLOW_PRIVATE_HOSTS") in ~w(true 1) do
+  config :crit, :webhook_allow_private_hosts, true
+end
+
 # Behind Fly's proxy, take the visitor's IP from Fly-Client-IP. Hosted only:
 # a self-hosted instance on Fly may sit behind its own SSO proxy, which
 # TrustedProxyAuth recognises by remote_ip. See CritWeb.Plugs.FlyClientIp.
@@ -291,7 +299,8 @@ if config_env() == :prod do
   #   postgresql://role:pw@/dbname?host=/cloudsql/project:region:instance
   # Ecto's URL parser rejects URLs without a hostname (host: nil),
   # so we parse the URL ourselves and pass options directly to Postgrex.
-  pool_size = String.to_integer(System.get_env("POOL_SIZE") || "10")
+  # Above the Oban queue limits (16 in config.exs) plus room for web requests.
+  pool_size = String.to_integer(System.get_env("POOL_SIZE") || "20")
 
   repo_opts =
     case URI.parse(database_url) do

@@ -66,7 +66,7 @@ defmodule Crit.WebhooksTest do
     end
   end
 
-  describe "validate_url/1" do
+  describe "validate_url/2" do
     setup do
       restore_env(:selfhosted)
       :ok

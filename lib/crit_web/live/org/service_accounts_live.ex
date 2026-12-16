@@ -21,7 +21,8 @@ defmodule CritWeb.Org.ServiceAccountsLive do
   # Events that act on the account shown on the :show page. A crafted one
   # sent while the index is open has no account to act on.
   @show_events ~w(delete_service_account validate_webhook save_webhook rotate_webhook_secret
-                  validate_token create_token toggle_token_form revoke_token reviews_page)
+                  validate_token create_token toggle_token_form revoke_token reviews_page
+                  send_test_event redeliver)
   @expiry_presets ~w(30 90 180 365)
 
   @impl true
@@ -148,7 +149,8 @@ defmodule CritWeb.Org.ServiceAccountsLive do
   def handle_event("validate_webhook", %{"webhook" => params}, socket) do
     form =
       socket.assigns.service_account
-      |> ServiceAccount.webhook_changeset(params)
+      # No DNS lookups while typing; saving runs the full check.
+      |> ServiceAccount.webhook_changeset(params, resolve: false)
       |> Map.put(:action, :validate)
       |> to_form(as: "webhook")
 
@@ -194,6 +196,49 @@ defmodule CritWeb.Org.ServiceAccountsLive do
 
       {:error, _} ->
         {:noreply, put_flash(socket, :error, "Could not rotate the secret.")}
+    end
+  end
+
+  def handle_event("send_test_event", _params, socket) do
+    scope = socket.assigns.current_scope
+
+    case Webhooks.send_test_event(scope, socket.assigns.service_account) do
+      {:ok, _delivery} ->
+        {:noreply,
+         socket
+         |> load_deliveries()
+         |> put_flash(:info, "Test event queued. Its result shows in the delivery log.")}
+
+      {:error, :no_webhook} ->
+        {:noreply, put_flash(socket, :error, "Set a webhook URL first.")}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Could not send a test event.")}
+    end
+  end
+
+  def handle_event("redeliver", %{"id" => id}, socket) do
+    scope = socket.assigns.current_scope
+
+    case Webhooks.redeliver(scope, socket.assigns.service_account, id) do
+      {:ok, _delivery} ->
+        {:noreply,
+         socket
+         |> load_deliveries()
+         |> put_flash(:info, "Delivery queued again.")}
+
+      {:error, :in_progress} ->
+        {:noreply, put_flash(socket, :error, "That delivery is still being retried.")}
+
+      {:error, :disabled} ->
+        {:noreply,
+         put_flash(socket, :error, "The webhook is disabled. Save the URL again to turn it on.")}
+
+      {:error, :no_webhook} ->
+        {:noreply, put_flash(socket, :error, "Set a webhook URL first.")}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Could not redeliver.")}
     end
   end
 
@@ -483,26 +528,33 @@ defmodule CritWeb.Org.ServiceAccountsLive do
     end
   end
 
-  # Off, On or Disabled, for the pill next to the Webhook heading and the rail.
+  # Off, Delivering, Failing or Disabled, for the pill next to the Webhook
+  # heading and the rail. Failing: the latest deliveries failed and crit is
+  # still retrying; after `Webhooks.disable_after_days/0` it is Disabled.
   defp webhook_state(%ServiceAccount{webhook_url: nil}), do: :off
   defp webhook_state(%ServiceAccount{webhook_disabled_at: %DateTime{}}), do: :disabled
-  defp webhook_state(%ServiceAccount{}), do: :on
+  defp webhook_state(%ServiceAccount{webhook_failing_since: %DateTime{}}), do: :failing
+  defp webhook_state(%ServiceAccount{}), do: :delivering
 
   defp webhook_state_label(:off), do: "Off"
-  defp webhook_state_label(:on), do: "On"
+  defp webhook_state_label(:delivering), do: "Delivering"
+  defp webhook_state_label(:failing), do: "Failing"
   defp webhook_state_label(:disabled), do: "Disabled"
 
-  defp webhook_state_classes(:on), do: "text-(--crit-green) bg-(--crit-green)/12"
+  defp webhook_state_classes(:delivering), do: "text-(--crit-green) bg-(--crit-green)/12"
+  defp webhook_state_classes(:failing), do: "text-(--crit-yellow) bg-(--crit-yellow)/14"
   defp webhook_state_classes(:disabled), do: "text-(--crit-red) bg-(--crit-red)/12"
   defp webhook_state_classes(:off), do: "text-(--crit-fg-muted) bg-(--crit-bg-elevated)"
 
-  defp webhook_dot(:on), do: "bg-(--crit-green)"
+  defp webhook_dot(:delivering), do: "bg-(--crit-green)"
+  defp webhook_dot(:failing), do: "bg-(--crit-yellow)"
   defp webhook_dot(:disabled), do: "bg-(--crit-red)"
   defp webhook_dot(:off), do: "bg-(--crit-fg-muted)"
 
   defp webhook_fact(%ServiceAccount{} = sa) do
     case webhook_state(sa) do
       :disabled -> "Disabled on #{format_short_date(sa.webhook_disabled_at)}"
+      :failing -> "Failing since #{format_short_date(sa.webhook_failing_since)}"
       state -> webhook_state_label(state)
     end
   end
@@ -531,9 +583,24 @@ defmodule CritWeb.Org.ServiceAccountsLive do
         if attempts, do: "Retrying, #{attempts} so far", else: "Queued"
 
       :delivered ->
-        if delivery.event == "ping", do: "Test event", else: "Delivered"
+        delivered_summary(delivery)
     end
   end
+
+  defp delivered_summary(%{event: "ping"}), do: "Test event"
+
+  defp delivered_summary(%{payload: %{"response" => %{"state" => state} = response}}) do
+    by = if is_binary(response["author"]), do: " by #{response["author"]}", else: ""
+
+    case state do
+      "approved" -> "Approved" <> by
+      "changes_requested" -> "Changes requested" <> by
+      "commented" -> "Commented" <> by
+      _ -> "Delivered"
+    end
+  end
+
+  defp delivered_summary(_delivery), do: "Delivered"
 
   defp field_errors(form, field) do
     Enum.map(form[field].errors, &translate_error/1)
