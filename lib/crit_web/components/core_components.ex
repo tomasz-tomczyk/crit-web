@@ -237,16 +237,16 @@ defmodule CritWeb.CoreComponents do
     <div class="fieldset mb-2">
       <label>
         <span :if={@label} class="label mb-1">{@label}</span>
-        <select
+        <.native_select
           id={@id}
           name={@name}
-          class={[@class || "w-full select", @errors != [] && (@error_class || "select-error")]}
+          class={[@class, @errors != [] && @error_class]}
           multiple={@multiple}
           {@rest}
         >
           <option :if={@prompt} value="">{@prompt}</option>
           {Phoenix.HTML.Form.options_for_select(@options, @value)}
-        </select>
+        </.native_select>
       </label>
       <.error :for={msg <- @errors}>{msg}</.error>
     </div>
@@ -443,6 +443,56 @@ defmodule CritWeb.CoreComponents do
   def icon(%{name: "hero-" <> _} = assigns) do
     ~H"""
     <span class={[@name, @class]} />
+    """
+  end
+
+  @doc """
+  A native `<select>` styled for the app pages (not the review page): no
+  browser arrow, the theme's border and background, and a chevron icon
+  that doesn't take clicks. Pass the options as the inner block.
+
+  `size` is `"md"` (forms) or `"sm"` (inline, e.g. in a table row). `class`
+  goes on the wrapper (width, margins); other attributes go on the select.
+
+  ## Examples
+
+      <.native_select id="role" name="role">
+        <option value="member">Member</option>
+      </.native_select>
+  """
+  attr :id, :string, default: nil
+  attr :name, :string, required: true
+  attr :size, :string, default: "md", values: ~w(sm md)
+  attr :class, :any, default: nil
+  attr :rest, :global, include: ~w(disabled form multiple required autocomplete)
+  slot :inner_block, required: true
+
+  def native_select(assigns) do
+    ~H"""
+    <div class={["relative", @class]}>
+      <select
+        id={@id}
+        name={@name}
+        class={[
+          "block w-full appearance-none border border-(--crit-border) text-(--crit-fg-primary)",
+          "focus:outline-none focus:border-(--crit-brand) focus:ring-3 focus:ring-(--crit-brand-bg)",
+          "disabled:opacity-60 cursor-pointer",
+          @size == "md" && "pl-3 pr-9 py-2 text-sm rounded-md bg-(--crit-bg-page)",
+          @size == "sm" && "pl-2 pr-7 py-1 text-xs rounded bg-(--crit-bg-card)"
+        ]}
+        {@rest}
+      >
+        {render_slot(@inner_block)}
+      </select>
+      <.icon
+        name="hero-chevron-down"
+        class={[
+          "pointer-events-none absolute top-1/2 -translate-y-1/2 text-(--crit-fg-muted)",
+          @size == "md" && "right-3 size-4",
+          @size == "sm" && "right-2 size-3.5"
+        ]}
+      />
+    </div>
     """
   end
 
