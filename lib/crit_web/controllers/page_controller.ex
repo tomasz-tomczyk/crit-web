@@ -82,12 +82,12 @@ defmodule CritWeb.PageController do
     },
     "share-reviews" => %{
       title: "Share Reviews",
-      tagline: "One-click public links for async collaboration",
+      tagline: "Share links for async collaboration",
       description:
-        "Generate a public link with one click. Anyone with the link can view the document and add their own comments. Unpublish anytime to revoke access.",
+        "Share a review by link so recipients can see the document and leave inline feedback. Review visibility determines who can open it.",
       details: [
         "Click the Share button in Crit and a unique URL is generated instantly. Or share directly from the CLI with `crit share plan.md` — no browser needed.",
-        "Anyone who opens the link sees the full document with all comments. They can add their own feedback without installing anything - it works in any browser.",
+        "Anyone with a personal unlisted link or a public link can see the review and comment without installing Crit. Organization shares default to members only. An unlisted organization review also requires membership.",
         "Each reviewer's comments are color-coded by a unique hue, making it easy to track who said what in a multi-person review.",
         "Use `crit share --qr` to print a QR code in the terminal for quick mobile access. Unpublish anytime with `crit unpublish`. Shared reviews auto-expire after 30 days of inactivity."
       ],
@@ -97,7 +97,7 @@ defmodule CritWeb.PageController do
         "Unpublishing is straightforward — use the Unpublish button in the UI or run `crit unpublish` from the terminal. Shared reviews also auto-expire after 30 days of inactivity, so nothing lingers indefinitely."
       ],
       how_crit_compares:
-        "Google Docs and Notion let you share documents with comments, but they're not designed for reviewing structured plans with line-level precision. GitHub PR reviews support inline comments but require a repo and a push — your plan hasn't been committed yet. Crit share links are open — anyone with the URL can view and comment, no account needed."
+        "Google Docs and Notion let you share documents with comments, but they're not designed for reviewing structured plans with line-level precision. GitHub PR reviews support inline comments but require a repo and a push — your plan hasn't been committed yet. A public Crit review lets a teammate view and comment in a browser without an account."
     },
     "syntax-highlighting" => %{
       title: "Syntax Highlighting",
