@@ -2144,6 +2144,17 @@ html[data-theme="light"] .crit-toggle-btn--active {
   margin: 2px 0;
 }
 
+/* Tailwind's base styles remove list markers. `revert` brings back the
+   browser's own, which is what crit shows. */
+.comment-body ul,
+.comment-body ol,
+.reply-body ul,
+.reply-body ol {
+  margin: 0.3em 0;
+  padding-inline-start: 1.5em;
+  list-style: revert;
+}
+
 .comment-body hr,
 .reply-body hr {
   border: none;
@@ -3022,11 +3033,6 @@ html[data-theme="light"] .crit-toggle-btn--active {
   font-size: 14px;
   line-height: 1.6;
   overflow: hidden;
-}
-
-.reply-body ul, .reply-body ol {
-  padding-inline-start: 1.5em;
-  margin: 0.3em 0;
 }
 
 .reply-body blockquote {

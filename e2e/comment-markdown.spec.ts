@@ -13,6 +13,17 @@ const TABLE_MD = [
   "| name | string | display name |",
 ].join("\n");
 
+const LIST_MD = "- apple\n- pear\n\n1. first\n2. second";
+
+async function expectListMarkers(body: Locator) {
+  await expect(body.locator("ul")).toHaveCSS("list-style-type", "disc");
+  await expect(body.locator("ol")).toHaveCSS("list-style-type", "decimal");
+  // Markers sit in the padding: without it they are cut off or overflow.
+  for (const list of await body.locator("ul, ol").all()) {
+    await expect(list).not.toHaveCSS("padding-inline-start", "0px");
+  }
+}
+
 async function expectAllTableCellBorders(table: Locator) {
   const cells = table.locator("th, td");
   await expect(cells).not.toHaveCount(0);
@@ -165,6 +176,32 @@ test.describe("Comment Markdown Rendering", () => {
     await expect(table).toBeVisible();
     await expect(table.locator("th")).toHaveCount(3);
     await expectAllTableCellBorders(table);
+  });
+
+  test("shows bullets and numbers of lists in a comment", async ({ page }) => {
+    await loadReview(page, token);
+    await addCommentViaUI(page, LIST_MD, { waitText: "apple" });
+
+    await expectListMarkers(page.locator(".comment-card .comment-body"));
+  });
+
+  test("shows bullets and numbers of lists in a reply", async ({ page }) => {
+    await loadReview(page, token);
+    await addCommentViaUI(page, "Which steps are left?", {
+      waitText: "Which steps",
+    });
+
+    const card = page.locator(".comment-card").filter({
+      hasText: "Which steps are left?",
+    });
+    await card.locator(".reply-input").click();
+    const replyTextarea = card.locator(".reply-textarea");
+    await expect(replyTextarea).toBeVisible({ timeout: 5_000 });
+    await replyTextarea.fill(LIST_MD);
+    await card.locator(".reply-form-buttons .btn-primary").click();
+
+    await expect(card.locator(".reply-body li")).toHaveCount(4);
+    await expectListMarkers(card.locator(".reply-body"));
   });
 
   test("styles horizontal rules in comments", async ({ page }) => {
