@@ -64,8 +64,14 @@ defmodule CritWeb.HelpersTest do
       # 30 days ago
       ts = DateTime.add(DateTime.utc_now(), -30 * 86_400, :second)
       result = Helpers.date_label(ts)
-      # Should be like "Apr 16" or "May 1"
-      assert result =~ ~r/^[A-Z][a-z]{2} \d{1,2}$/
+
+      # Should be like "Apr 16" or "May 1". In January, 30 days ago is last
+      # year, so the label includes the year.
+      if ts.year == DateTime.utc_now().year do
+        assert result =~ ~r/^[A-Z][a-z]{2} \d{1,2}$/
+      else
+        assert result =~ ~r/^[A-Z][a-z]{2} \d{1,2}, \d{4}$/
+      end
     end
 
     test "renders full date for previous year" do
