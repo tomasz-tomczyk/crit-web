@@ -9,7 +9,7 @@ on:
 jobs:
   deploy:
     name: Deploy to Fly.io
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: github.event_name == 'push'
     concurrency: deploy-group
     environment:
@@ -23,7 +23,7 @@ jobs:
         uses: erlef/setup-beam@v1
         with:
           elixir-version: "1.19"
-          otp-version: "28.3.1"
+          otp-version: "28"
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
@@ -76,7 +76,7 @@ jobs:
 
   docker:
     name: Build and push Docker image
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
