@@ -89,11 +89,13 @@ defmodule CritWeb.PageController do
         "Click the Share button in Crit and a unique URL is generated instantly. Or share directly from the CLI with `crit share plan.md` — no browser needed.",
         "Anyone who opens the link sees the full document with all comments. They can add their own feedback without installing anything - it works in any browser.",
         "Each reviewer's comments are color-coded by a unique hue, making it easy to track who said what in a multi-person review.",
-        "Use `crit share --qr` to print a QR code in the terminal for quick mobile access. Unpublish anytime with `crit unpublish`. Shared reviews auto-expire after 30 days of inactivity."
+        "Use `crit share --qr` to print a QR code in the terminal for quick mobile access. Unpublish anytime with `crit unpublish`. Shared reviews auto-expire after 30 days of inactivity.",
+        "A signed-in reviewer can finish with Comment, Approve or Request changes and an optional summary. Comments they save as drafts stay visible only to them until they send the response."
       ],
       why_this_matters: [
         "Before your agent writes a single line of code, you want to make sure the plan is right. But plans are often reviewed solo — you read the markdown, leave comments, and iterate. At some point you want a teammate, a tech lead, or a stakeholder to weigh in on the approach before the agent starts building.",
         "A share link lets you send the plan with all your inline comments intact. The person you send it to sees the same document with the same annotations, and they can add their own. That's useful for getting sign-off on an architecture decision, collecting feedback from someone who isn't in your terminal, or asking a colleague \"does this plan look right to you\" before the agent executes.",
+        "The response comes back to the agent. Run `crit fetch --wait` and it waits until the remote reviewer finishes, then picks up their comments and response as if you had clicked Finish locally. `--until` limits which states end the wait, and `--timeout` gives up after a duration.",
         "Unpublishing is straightforward — use the Unpublish button in the UI or run `crit unpublish` from the terminal. Shared reviews also auto-expire after 30 days of inactivity, so nothing lingers indefinitely."
       ],
       how_crit_compares:
