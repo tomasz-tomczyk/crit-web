@@ -16,6 +16,6 @@
     "@tailwindcss/typography": "^0.5.19",
     "dompurify": "3.5.2",
     "markdown-it": "15.0.3",
-    "mermaid": "12.4.1"
+    "mermaid": "13.0.0"
   }
 }
