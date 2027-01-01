@@ -958,6 +958,7 @@ defmodule CritWeb.PageController do
     {"/integrations/opencode", "monthly", "0.8"},
     {"/integrations/codex", "monthly", "0.8"},
     {"/integrations/gemini", "monthly", "0.8"},
+    {"/integrations/antigravity", "monthly", "0.8"},
     {"/integrations/qwen", "monthly", "0.8"},
     {"/integrations/hermes", "monthly", "0.8"},
     {"/integrations/pi", "monthly", "0.8"},

@@ -121,6 +121,19 @@ defmodule Crit.Integrations do
       components: [:crit_command, :crit_cli_skill]
     },
     %{
+      id: "antigravity",
+      name: "Antigravity",
+      tagline: "Crit as a Google Antigravity skill",
+      logo: nil,
+      page_title: "Crit + Antigravity - review AI plans inline",
+      meta:
+        "Install crit's Antigravity integration. Drops the crit, crit-cli and crit-story skills into .agents/skills/ (project) or ~/.gemini/config/skills/ (global) so you can start a review with /crit.",
+      intro:
+        "Antigravity discovers skills from .agents/skills/ in a project and from ~/.gemini/config/skills/ globally. Run `crit install antigravity` for project skills, or `cd ~ && crit install antigravity` for global ones. Invoke /crit to start a review loop, or /crit-story to author a story and review it.",
+      command: "crit install antigravity",
+      components: [:crit_command, :crit_cli_skill]
+    },
+    %{
       id: "qwen",
       name: "Qwen Code",
       tagline: "Crit as a Qwen Code skill",
