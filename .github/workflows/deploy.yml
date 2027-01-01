@@ -9,7 +9,7 @@ on:
 jobs:
   deploy:
     name: Deploy to Fly.io
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     if: github.event_name == 'push'
     concurrency: deploy-group
     environment:
@@ -76,7 +76,7 @@ jobs:
 
   docker:
     name: Build and push Docker image
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
